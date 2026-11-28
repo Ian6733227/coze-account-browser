@@ -2,7 +2,7 @@
 const { WebContentsView, session } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { trustedPage, profileScript, fetchAvatar, isDefaultAvatar } = require('./identity.cjs');
-const { platforms, matchesPlatform } = require('./platforms.cjs');
+const { platforms, matchesPlatform, workbenchModules } = require('./platforms.cjs');
 const { deadline, flushEntry, closeTabs } = require('./closing.cjs');
 const LEFT = 232, COMPACT_LEFT = 76, TOP = 43, FOOT = 26;
 const safeURL = value => { try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; } };
@@ -118,6 +118,19 @@ class AccountBrowser {
     this.lastSelectedByPlatform.set(account.platform || 'coze', id);
     this.rememberSelection(); this.display(); this.onUpdate(true); this.syncProfile(id).catch(() => {});
   }
+  openModule(platform) {
+    const module = Object.hasOwn(workbenchModules, platform) && workbenchModules[platform];
+    if (!module?.home) throw new Error('此模块尚未接入在线入口。');
+    this.assertAvailable();
+    const accounts = this.store.orderedAccounts().filter(account => account.platform === platform);
+    const available = accounts.filter(account => !account.archived);
+    const current = available.find(account => account.id === this.selected);
+    const previous = available.find(account => account.id === this.lastSelectedByPlatform.get(platform));
+    if (accounts.length && !available.length) throw new Error('这个模块的账号已隐藏。请选择对应平台，然后勾选「显示已隐藏账号」。');
+    const account = [current, previous, ...available].find(account => account && !this.accountBusy(account.id)) || available[0] ||
+      this.store.add(module.label, '', false, platform);
+    this.select(account.id);
+  }
   setPlatformView(view) {
     this.store.setPlatformView(view);
     const current = this.store.accounts.find(a => a.id === this.selected);
@@ -137,7 +150,7 @@ class AccountBrowser {
   openStartupAccounts() {
     const selection = this.store.startupSelection();
     if (selection) this.select(selection.accountId, selection.url || undefined);
-    this.openAll();
+    this.openAll({ startup: true });
   }
   rememberSelection() {
     if (this.disposing || !this.selected || this.pausing.has(this.selected)) return;
@@ -162,6 +175,7 @@ class AccountBrowser {
   }
   async syncProfile(id, force = false) {
     const platform = this.store.get(id).platform || 'coze';
+    if (platforms[platform].profileSync === false) return;
     const entry = this.entries.get(id), tab = entry?.tabs.find(t => t.primary), wc = tab?.view.webContents;
     if (entry?.closing || entry?.flushing || entry?.clearing || this.disposing) {
       if (force) this.assertAvailable(entry);
@@ -205,8 +219,9 @@ class AccountBrowser {
       if (force) throw new Error(message);
     } finally { check.busy = false; this.onUpdate(); }
   }
-  openAll() {
-    const accounts = this.store.accounts.filter(a => !a.archived);
+  openAll({ startup = false } = {}) {
+    const accounts = this.store.accounts.filter(a => !a.archived &&
+      (!startup || !Object.hasOwn(workbenchModules, a.platform)));
     // Validate the whole action before opening any account.
     for (const a of accounts) this.assertAvailable(this.entries.get(a.id));
     for (const a of accounts) this.ensure(a.id);
@@ -332,7 +347,7 @@ class AccountBrowser {
     this.display(); this.onUpdate(true);
   }
   state() {
-    return { selected: this.selected, sidebarCollapsed: this.store.sidebarCollapsed, sidebarOrder: this.store.sidebarOrder, platformView: this.store.platformView, platforms, accounts: this.store.accounts.map(a => {
+    return { selected: this.selected, sidebarCollapsed: this.store.sidebarCollapsed, sidebarOrder: this.store.sidebarOrder, platformView: this.store.platformView, platforms, workbenchModules, accounts: this.store.accounts.map(a => {
       const entry = this.entries.get(a.id), tabs = entry?.tabs || [];
       const syncedAvatar = isDefaultAvatar(a.profile.avatar) ? '' : a.profile.avatar;
       return { ...a, syncedAvatar, platform: a.platform || 'coze', displayName: a.useProfileName && a.profile.name ? a.profile.name : a.name,

@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let state = { accounts: [], tabs: [] }, editing = null, avatarMode = 'sync', customAvatar = '';
-const accountRows = new Map(), tabRows = new Map(), avatars = new WeakMap();
+const accountRows = new Map(), tabRows = new Map(), moduleRows = new Map(), avatars = new WeakMap();
 function reconcile(parent, children) {
   const keep = new Set(children);
   for (const child of [...parent.children]) if (!keep.has(child)) child.remove();
@@ -12,9 +12,11 @@ async function invoke(promise) {
   catch (err) { $('message').textContent = err.message; $('message').className = 'error'; throw err; }
 }
 function platformLabel(id) { return state.platforms?.[id]?.label || '扣子'; }
+function supportsProfileSync(id) { return state.platforms?.[id]?.profileSync !== false; }
 function matchesView(account) { return !state.platformView || state.platformView === 'all' || (account.platform || 'coze') === state.platformView; }
 function selected() { return state.accounts.find(a => a.id === state.selected); }
 function platformIcon(id, fallback = 'coze') {
+  if (Object.hasOwn(state.workbenchModules || {}, id)) return 'platform-icons/all.png';
   const supported = Object.hasOwn(state.platforms || {}, id);
   return 'platform-icons/' + (supported ? id : fallback) + '.png';
 }
@@ -82,8 +84,43 @@ function bindAccountRow(button, id) {
   });
   for (const name of ['pointerup', 'pointercancel', 'pointerleave']) button.addEventListener(name, cancelPress);
 }
+function renderModules(current) {
+  const nav = $('workbench-modules');
+  const rows = Object.entries(state.workbenchModules || {}).map(([id, module]) => {
+    let button = moduleRows.get(id);
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'workbench-module';
+      button.dataset.moduleId = id;
+      const mark = document.createElement('span'), label = document.createElement('span');
+      mark.className = 'module-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.textContent = module.mark;
+      label.className = 'module-label';
+      label.textContent = module.label;
+      button.append(mark, label);
+      if (module.status) {
+        const status = document.createElement('span');
+        status.className = 'module-status';
+        status.textContent = module.status;
+        button.append(status);
+      }
+      const description = [module.label, module.status].filter(Boolean).join(' · ');
+      button.title = description;
+      button.setAttribute('aria-label', description);
+      button.addEventListener('click', () => invoke(window.coze.openModule(id)).catch(() => {}));
+      moduleRows.set(id, button);
+    }
+    button.setAttribute('aria-current', current?.platform === id ? 'true' : 'false');
+    return button;
+  });
+  nav.hidden = !rows.length;
+  reconcile(nav, rows);
+}
 function render(value) {
   state = value; const current = selected();
+  renderModules(current);
   document.body.classList.toggle('sidebar-collapsed', state.sidebarCollapsed === true);
   const toggleLabel = state.sidebarCollapsed ? '展开账号侧栏' : '收起账号侧栏';
   $('sidebar-toggle').title = toggleLabel; $('sidebar-toggle').setAttribute('aria-label', toggleLabel);
@@ -148,6 +185,7 @@ function render(value) {
   for (const id of ['edit','archive','pause','resume','sync']) $(id).disabled = !current;
   $('pause').disabled = !current?.running;
   for (const id of ['pause','resume']) $(id).disabled ||= current?.pausing === true;
+  $('sync').hidden = !supportsProfileSync(current?.platform);
   $('sync').disabled = !current?.running || current?.syncing || current?.pausing;
   $('sync').textContent = current?.syncing ? '同步中…' : '同步头像昵称';
   const recovery = Boolean(current?.running && (current.crashed || current.pageError));
@@ -200,7 +238,7 @@ async function editor(id = null) {
   $('account-name').value = account?.name || defaultAccountName(platform);
   $('note').value = account?.note || ''; $('form-error').textContent = '';
   $('profile-name').checked = account?.useProfileName ?? true;
-  $('profile-hint').textContent = account?.profile.name ? `平台昵称：${account.profile.name}` : '登录后自动读取当前账号的昵称与头像。';
+  renderProfileControls(platform, account?.profile.name);
   $('avatar-editor').hidden = !id; $('clear-account-data').hidden = !id; $('clear-account-data').disabled = account?.pausing === true;
   $('delete-account').hidden = !id; $('delete-account').disabled = account?.pausing === true;
   avatarMode = account?.avatarMode || 'sync'; customAvatar = account?.customAvatar || '';
@@ -250,6 +288,13 @@ $('help-close').addEventListener('click', () => closeHelp().catch(() => {}));
 $('help-dialog').addEventListener('cancel', event => { event.preventDefault(); closeHelp().catch(() => {}); });
 window.coze.onHelp(() => openHelp().catch(() => {}));
 function defaultAccountName(platform) { return `${platformLabel(platform)}账号 ${state.accounts.length + 1}`; }
+function renderProfileControls(platform, profileName) {
+  const enabled = supportsProfileSync(platform);
+  $('profile-name-field').hidden = !enabled;
+  $('profile-hint').hidden = !enabled;
+  if (!enabled) $('profile-name').checked = false;
+  $('profile-hint').textContent = profileName ? `平台昵称：${profileName}` : '登录后自动读取当前账号的昵称与头像。';
+}
 $('platform-switch').addEventListener('click', () => invoke(window.coze.platformMenu()).catch(() => {}));
 $('account-platform').addEventListener('change', () => {
   const input = $('account-name'), platform = $('account-platform').value;
@@ -257,7 +302,7 @@ $('account-platform').addEventListener('change', () => {
     input.value = defaultAccountName(platform);
     $('profile-name').checked = true;
   }
-  $('profile-hint').textContent = '登录后自动读取当前账号的昵称与头像。';
+  renderProfileControls(platform);
 });
 $('add').addEventListener('click', () => editor().catch(() => {}));
 $('edit').addEventListener('click', () => editor(state.selected).catch(() => {}));

@@ -81,7 +81,39 @@ p { margin: 0; color: var(--muted); text-wrap: pretty; }
 .list-heading p { font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .plus { width: 32px; height: 32px; padding: 0; border-color: transparent; border-radius: 9px; background: transparent; color: #52524f; font-size: 24px; font-weight: 300; }
 .plus:hover { background: #e8e8e4; }
-nav { flex: 1; min-height: 0; overflow: auto; padding: 0 10px; }
+#workbench-modules {
+  flex-shrink: 0;
+  padding: 2px 10px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.workbench-module {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 38px;
+  border: 0;
+  padding: 5px 7px;
+  background: transparent;
+  text-align: left;
+  white-space: nowrap;
+}
+.workbench-module[aria-current="true"] { background: var(--selected); color: var(--text); }
+.module-mark {
+  display: grid;
+  flex: 0 0 28px;
+  height: 25px;
+  place-items: center;
+  border-radius: 7px;
+  background: #eae9e5;
+  color: #454440;
+  font-size: 10px;
+  font-weight: 650;
+}
+.module-status { margin-left: auto; color: var(--muted); font-size: 10px; }
+.sidebar-collapsed #workbench-modules { padding-inline: 8px; }
+.sidebar-collapsed .workbench-module { justify-content: center; }
+.sidebar-collapsed .module-label, .sidebar-collapsed .module-status { display: none; }
+#accounts { flex: 1; min-height: 0; overflow: auto; padding: 0 10px; }
 .account {
   position: relative;
   display: flex;
@@ -203,7 +235,7 @@ dialog input::placeholder, dialog textarea::placeholder { color: #858580; }
 .sidebar-collapsed .list-heading > div, .sidebar-collapsed .account-details,
 .sidebar-collapsed .sidebar-footer label, .sidebar-collapsed .sidebar-footer p,
 .sidebar-collapsed .help-label { display: none; }
-.sidebar-collapsed nav { padding: 0 8px; }
+.sidebar-collapsed #accounts { padding: 0 8px; }
 .sidebar-collapsed .account { justify-content: center; height: 58px; min-height: 58px; padding: 10px 0; gap: 0; }
 .sidebar-collapsed .avatar { width: 36px; height: 36px; font-size: 15px; }
 .sidebar-collapsed .account .dot { position: absolute; right: 7px; bottom: 8px; width: 7px; height: 7px; border: 1px solid var(--sidebar); }

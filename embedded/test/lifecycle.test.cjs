@@ -71,6 +71,23 @@ test('archiving #2 never shifts keyboard #3 or CLI #3', t => {
   const dispatch=dispatcher({browser,store,win,version:'test'});
   assert.equal(dispatch({v:1,requestId:'fixed-number',command:'switch',account:'3'}).selected,third);
 });
+test('the first module click creates one isolated session and later clicks reuse it', t => {
+  const { browser, store } = fixture(t);
+  const coze = store.accounts[0].id;
+  browser.select(coze);
+  browser.openModule('jiunai');
+  const go = browser.selected;
+  const goView = browser.entries.get(go).tabs[0].view;
+  assert.equal(store.get(go).platform, 'jiunai');
+  assert.equal(goView.webContents.getURL(), 'https://go.jiunai.tech/');
+  assert.notEqual(browser.entries.get(go).session, browser.entries.get(coze).session);
+  browser.select(coze);
+  browser.openModule('jiunai');
+  assert.equal(browser.selected, go);
+  assert.equal(browser.activeTab().view, goView);
+  assert.equal(store.accounts.filter(account => account.platform === 'jiunai').length, 1);
+  assert.throws(() => browser.openModule('flooring'), /尚未接入/);
+});
 test('clearing login data owns only the target until both native clear operations settle', async t => {
   const {browser,store}=fixture(t),[a,b]=store.accounts;
   browser.select(a.id);browser.select(b.id);browser.select(a.id);

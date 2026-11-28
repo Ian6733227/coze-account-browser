@@ -2,8 +2,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { Menu } = require('electron');
-const { platforms } = require('../src/platforms.cjs');
+const { Menu, dialog } = require('electron');
+const { platforms, workbenchModules } = require('../src/platforms.cjs');
 const { Store } = require('../src/store.cjs');
 const { request } = require('../src/control-transport.cjs');
 
@@ -36,7 +36,7 @@ exports.run = async ({ win, browser, store, root }) => {
     menuChoice = id === 'all' ? '全部平台' : platforms[id].label;
     await shell('document.querySelector("#platform-switch").click(); null');
     await until(() => store.platformView === id, 'platform switch');
-    await checkIcon(id);
+    await checkIcon(workbenchModules[id] ? 'all' : id);
   }
   try {
     const original = store.accounts[0];
@@ -74,6 +74,14 @@ exports.run = async ({ win, browser, store, root }) => {
       });
     }
     browser.openStartupAccounts();
+    const moduleAccounts = accounts.filter(account => workbenchModules[account.platform]);
+    assert.ok(moduleAccounts.every(account => browser.entries.get(account.id).tabs.length === 0));
+    const clickModule = id => shell(`document.querySelector('[data-module-id="${id}"]').click(); null`);
+    for (const account of moduleAccounts) {
+      await clickModule(account.platform);
+      await until(() => browser.selected === account.id, 'module selection: ' + account.platform);
+    }
+    assert.equal(store.accounts.length, accounts.length + 4, 'module links reuse existing account IDs');
     for (const [index, a] of accounts.entries()) {
       const wc = browser.entries.get(a.id).tabs[0].view.webContents;
       const home = platforms[a.platform || 'coze'].home;
@@ -83,6 +91,7 @@ exports.run = async ({ win, browser, store, root }) => {
     }
     await until(() => accounts.every((account, index) => {
       const profile = store.get(account.id).profile;
+      if (platforms[account.platform]?.profileSync === false) return !profile.name && !profile.avatar;
       return profile.name === identity(index) && profile.avatar.startsWith('data:image/png;base64,');
     }), 'automatic nicknames and avatars across five platforms');
     const custom = accounts.at(-1);
@@ -91,7 +100,7 @@ exports.run = async ({ win, browser, store, root }) => {
     await browser.syncProfile(custom.id, true);
     assert.equal(browser.state().accounts.find(a => a.id === custom.id).displayAvatar, store.get(custom.id).customAvatar);
     console.log('PASS automatic profile name and avatar for five platforms and independent custom overrides');
-    console.log('PASS all five platform homes, separate sessions and no privileged bridge in remote pages');
+    console.log('PASS all registered platform homes, separate sessions and no privileged bridge in remote pages');
     await until(async () => (await rowIDs()).length === accounts.length, 'combined accounts');
     await checkIcon('all');
     const current = browser.entries.get(original.id).tabs[0].view.webContents.id;
@@ -118,17 +127,41 @@ exports.run = async ({ win, browser, store, root }) => {
     await shell('document.querySelector("#add").click(); null');
     await until(() => shell('document.querySelector("#editor").open'), 'new account editor');
     assert.equal(await shell('document.querySelector("#account-platform").value'), 'qwenwork');
-    assert.equal(await shell('document.querySelector("#account-platform").options.length'), 5);
+    assert.equal(await shell('document.querySelector("#account-platform").options.length'), Object.keys(platforms).length);
     assert.equal(await shell('document.querySelector("#profile-name").checked'), true);
     await shell('document.querySelector("#cancel").click(); null');
     await until(() => !browser.overlay, 'new account editor dismissed');
     browser.setSidebarCollapsed(true);
     await checkIcon('qwenwork');
     assert.equal(await shell('document.querySelector("#platform-switch").getBoundingClientRect().width > 0'), true);
-    console.log('PASS six platform icons decode locally and the compact switch stays visible');
+    const go = moduleAccounts.find(account => account.platform === 'jiunai');
+    await clickModule(go.platform);
+    await until(() => browser.selected === go.id, 'compact GO click');
+    const goView = browser.entries.get(go.id).tabs[0].view;
+    await goView.webContents.executeJavaScript('window.moduleDraft = "still here"');
+    browser.select(qwen.id);
+    await until(() => browser.selected === qwen.id, 'return to existing account');
+    assert.equal(goView.getVisible(), false);
+    await clickModule(go.platform);
+    await until(() => browser.selected === go.id && goView.getVisible(), 'GO returns to the same view');
+    assert.equal(await goView.webContents.executeJavaScript('window.moduleDraft'), 'still here');
+    assert.equal(await shell('document.querySelector("#sync").hidden'), true);
+    const originalMessageBox = dialog.showMessageBox;
+    const notices = [];
+    dialog.showMessageBox = async (_win, options) => { notices.push(options); return { response: 0 }; };
+    try {
+      for (const [index, id] of ['court', 'flooring', 'geo'].entries()) {
+        await clickModule(id);
+        await until(() => notices.length === index + 1, 'module status notice: ' + id);
+        assert.equal(notices[index].message, workbenchModules[id].label);
+        assert.match(notices[index].detail, /正在开发/);
+      }
+      assert.equal(browser.selected, go.id);
+      assert.equal(store.accounts.length, accounts.length + 4, 'pending modules never create browser accounts');
+    } finally { dialog.showMessageBox = originalMessageBox; }
+    console.log('PASS fixed module buttons in compact mode, live background state, and three independent development notices');
     if (process.env.COZE_PLATFORM_LOGO_PREVIEW) {
-      await view('doubao');
-      const clip = { x: 0, y: 40, width: 232, height: 116 };
+      const clip = { x: 0, y: 0, width: 232, height: 610 };
       browser.setSidebarCollapsed(false);
       await shell('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
       require('node:fs').writeFileSync(process.env.COZE_PLATFORM_LOGO_PREVIEW, (await win.webContents.capturePage(clip)).toPNG());

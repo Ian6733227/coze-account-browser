@@ -12,7 +12,7 @@ const { coalesceUpdates } = require('./updates.cjs');
 const { requireCurrent } = require('./actions.cjs');
 const { checkedVersion } = require('./compatibility.cjs');
 const { request } = require('./control-transport.cjs');
-const { platforms } = require('./platforms.cjs');
+const { platforms, workbenchModules } = require('./platforms.cjs');
 const { deadline } = require('./closing.cjs');
 const TOOL_LINKS = Object.freeze({
   remoteDisplay: 'https://soft.jiunai.tech/mac-remote-display/',
@@ -76,7 +76,7 @@ else {
       if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== shellURL) throw new Error('不允许访问。');
       try {
         if (quitInProgress) throw new Error('浏览器正在退出。');
-        if (browser.overlay && ['platform-menu','account-menu','select','sidebar','archive','pause','clear-account-data','delete-account','navigation','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
+        if (browser.overlay && ['platform-menu','account-menu','select','open-module','sidebar','archive','pause','clear-account-data','delete-account','navigation','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
         return { ok: true, value: await fn(payload) };
       } catch (err) { notify.flush(); return { ok: false, error: err.message || '操作未完成。' }; }
     });
@@ -87,6 +87,12 @@ else {
     });
     handle('sidebar', value => browser.setSidebarCollapsed(value));
     handle('select', id => { store.get(id); browser.select(id); return browser.state(); });
+    handle('open-module', async id => {
+      if (typeof id !== 'string' || !Object.hasOwn(workbenchModules, id)) throw new Error('没有找到这个模块。');
+      const module = workbenchModules[id];
+      if (module.home) browser.openModule(id);
+      else await dialog.showMessageBox(win, { type: 'info', message: module.label, detail: module.detail, buttons: ['知道了'] });
+    });
     handle('platform-menu', () => {
       const options = [['all', '全部平台'], ...Object.entries(platforms).map(([id, platform]) => [id, platform.label])];
       const menu = Menu.buildFromTemplate(options.map(([id, label]) => ({

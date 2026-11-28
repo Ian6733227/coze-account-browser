@@ -162,6 +162,7 @@ class AccountBrowser {
   }
   async syncProfile(id, force = false) {
     const platform = this.store.get(id).platform || 'coze';
+    if (platforms[platform].profileSync === false) return;
     const entry = this.entries.get(id), tab = entry?.tabs.find(t => t.primary), wc = tab?.view.webContents;
     if (entry?.closing || entry?.flushing || entry?.clearing || this.disposing) {
       if (force) this.assertAvailable(entry);
@@ -214,6 +215,29 @@ class AccountBrowser {
     if (!this.selected && first) { this.select(first.id); return; }
     this.rememberSelection();
     this.display(); this.onUpdate();
+  }
+  reloadAll() {
+    this.assertAvailable();
+    if (this.overlay) throw Object.assign(new Error('请先完成当前操作再刷新。'), { code: 'UI_BUSY' });
+    const result = { refreshed: 0, skipped: 0, failed: 0 };
+    for (const entry of this.entries.values()) {
+      for (const tab of entry.tabs) {
+        const wc = tab.view.webContents;
+        if (this.accountBusy(entry.id) || wc.isDestroyed() || wc.isLoading()) {
+          result.skipped++;
+          continue;
+        }
+        try {
+          tab.crashed = false;
+          wc.reload();
+          result.refreshed++;
+        } catch {
+          result.failed++;
+        }
+      }
+    }
+    this.display(); this.onUpdate(true);
+    return result;
   }
   activeTab() { const entry = this.entries.get(this.selected); return entry?.tabs.find(t => t.id === entry.active); }
   detach() {

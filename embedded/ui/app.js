@@ -1,5 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
+let reloadPending = false;
 let state = { accounts: [], tabs: [] }, editing = null, avatarMode = 'sync', customAvatar = '';
 const accountRows = new Map(), tabRows = new Map(), avatars = new WeakMap();
 function reconcile(parent, children) {
@@ -12,6 +13,7 @@ async function invoke(promise) {
   catch (err) { $('message').textContent = err.message; $('message').className = 'error'; throw err; }
 }
 function platformLabel(id) { return state.platforms?.[id]?.label || '扣子'; }
+function supportsProfileSync(id) { return state.platforms?.[id]?.profileSync !== false; }
 function matchesView(account) { return !state.platformView || state.platformView === 'all' || (account.platform || 'coze') === state.platformView; }
 function selected() { return state.accounts.find(a => a.id === state.selected); }
 function platformIcon(id, fallback = 'coze') {
@@ -39,7 +41,7 @@ function previewAvatar(account) {
 }
 function pageStatus(account, current) {
   return account.clearing ? '正在清除登录资料…' : account.pausing ? '正在关闭网页…' : account.crashed ? '网页已退出 · 请刷新' : account.pageError ? '加载失败 · 请刷新' : account.loading ? '加载中' :
-    account.running ? (current ? '当前网页' : '后台运行') + (account.identityStatus === 'unconfirmed' ? ' · 昵称待确认' : '') : account.paused ? '网页已关闭' : '网页未打开';
+    account.running ? (current ? '当前网页' : '后台运行') + (supportsProfileSync(account.platform) && account.identityStatus === 'unconfirmed' ? ' · 昵称待确认' : '') : account.paused ? '网页已关闭' : '网页未打开';
 }
 function bindAccountRow(button, id) {
   let press = null, suppressClick = false, menuOpen = false;
@@ -146,9 +148,10 @@ function render(value) {
   $('status').classList.toggle('error', Boolean(current?.crashed || current?.pageError));
   $('archive').textContent = current?.archived ? '显示账号入口' : '隐藏账号入口';
   for (const id of ['edit','archive','pause','resume','sync']) $(id).disabled = !current;
+  $('reload-all').disabled = reloadPending || !state.accounts.some(a => a.running && !a.pausing);
   $('pause').disabled = !current?.running;
   for (const id of ['pause','resume']) $(id).disabled ||= current?.pausing === true;
-  $('sync').disabled = !current?.running || current?.syncing || current?.pausing;
+  $('sync').disabled = !current?.running || current?.syncing || current?.pausing || !supportsProfileSync(current?.platform);
   $('sync').textContent = current?.syncing ? '同步中…' : '同步头像昵称';
   const recovery = Boolean(current?.running && (current.crashed || current.pageError));
   document.querySelector('.empty').style.display = !current?.running || recovery ? 'flex' : 'none';
@@ -159,6 +162,7 @@ function render(value) {
   $('recover-reload').hidden = $('recover-home').hidden = !recovery;
   const confirmed = current?.identityStatus === 'confirmed';
   $('sync').title = confirmed ? `网页昵称读取于 ${new Date(current.identityCheckedAt).toLocaleString()}；头像不可用时显示默认图标，不代表登录或任务状态` : '头像与昵称可能是上次同步的缓存；登录后可重新同步';
+  if (!supportsProfileSync(current?.platform)) $('sync').title = '久耐 GO 可通过「编辑」设置名称和头像';
   $('message').textContent = state.error || '后台账号保持运行；关闭网页可释放该账号的网页内存。';
   $('message').className = state.error ? 'error' : '';
   const multiple = state.tabs.length > 1;
@@ -199,8 +203,8 @@ async function editor(id = null) {
   $('editor-title').textContent = id ? '编辑账号' : '添加账号';
   $('account-name').value = account?.name || defaultAccountName(platform);
   $('note').value = account?.note || ''; $('form-error').textContent = '';
-  $('profile-name').checked = account?.useProfileName ?? true;
-  $('profile-hint').textContent = account?.profile.name ? `平台昵称：${account.profile.name}` : '登录后自动读取当前账号的昵称与头像。';
+  $('profile-name').checked = account?.useProfileName ?? supportsProfileSync(platform);
+  updateProfileHint(platform, account);
   $('avatar-editor').hidden = !id; $('clear-account-data').hidden = !id; $('clear-account-data').disabled = account?.pausing === true;
   $('delete-account').hidden = !id; $('delete-account').disabled = account?.pausing === true;
   avatarMode = account?.avatarMode || 'sync'; customAvatar = account?.customAvatar || '';
@@ -250,14 +254,21 @@ $('help-close').addEventListener('click', () => closeHelp().catch(() => {}));
 $('help-dialog').addEventListener('cancel', event => { event.preventDefault(); closeHelp().catch(() => {}); });
 window.coze.onHelp(() => openHelp().catch(() => {}));
 function defaultAccountName(platform) { return `${platformLabel(platform)}账号 ${state.accounts.length + 1}`; }
+function updateProfileHint(platform, account) {
+  const supported = supportsProfileSync(platform);
+  $('profile-name-field').hidden = !supported;
+  $('profile-hint').textContent = supported
+    ? account?.profile.name ? `平台昵称：${account.profile.name}` : '登录后自动读取当前账号的昵称与头像。'
+    : '久耐 GO 在此入口单独登录，可自定义名称和头像。';
+}
 $('platform-switch').addEventListener('click', () => invoke(window.coze.platformMenu()).catch(() => {}));
 $('account-platform').addEventListener('change', () => {
   const input = $('account-name'), platform = $('account-platform').value;
   if (Object.keys(state.platforms || {}).some(id => input.value === defaultAccountName(id))) {
     input.value = defaultAccountName(platform);
-    $('profile-name').checked = true;
+    $('profile-name').checked = supportsProfileSync(platform);
   }
-  $('profile-hint').textContent = '登录后自动读取当前账号的昵称与头像。';
+  updateProfileHint(platform);
 });
 $('add').addEventListener('click', () => editor().catch(() => {}));
 $('edit').addEventListener('click', () => editor(state.selected).catch(() => {}));
@@ -281,6 +292,25 @@ $('clear-account-data').addEventListener('click', async () => {
 $('delete-account').addEventListener('click', async () => {
   const id = editing; if (!id) return;
   try { await closeEditor(); await invoke(window.coze.deleteAccount(id)); } catch { /* invoke displays the error. */ }
+});
+$('reload-all').addEventListener('click', async () => {
+  if (reloadPending) return;
+  reloadPending = true;
+  $('reload-all').disabled = true;
+  try {
+    const result = await invoke(window.coze.reloadAll());
+    const details = [];
+    if (result.skipped) details.push(result.skipped + ' 个网页正在加载或处理中');
+    if (result.failed) details.push(result.failed + ' 个网页未能刷新');
+    $('message').textContent = result.refreshed
+      ? '已开始刷新 ' + result.refreshed + ' 个网页' + (details.length ? '，' + details.join('，') : '')
+      : details.length ? details.join('，') : '当前没有已打开的网页';
+    $('message').className = result.failed ? 'error' : '';
+  } catch { /* invoke displays the error. */ }
+  finally {
+    reloadPending = false;
+    $('reload-all').disabled = !state.accounts.some(a => a.running && !a.pausing);
+  }
 });
 $('pause').addEventListener('click', () => invoke(window.coze.pause(state.selected)).catch(() => {}));
 $('resume').addEventListener('click', () => invoke(window.coze.select(state.selected)).catch(() => {}));

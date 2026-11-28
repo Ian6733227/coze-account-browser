@@ -140,6 +140,8 @@ nav { flex: 1; min-height: 0; overflow: auto; padding: 0 10px; }
 }
 .sidebar-footer { padding: 14px 14px 16px; border-top: 1px solid #e8e8e4; }
 .sidebar-footer > button { width: 100%; justify-content: flex-start; padding: 9px 11px; }
+.sidebar-footer > #reload-all { margin-bottom: 10px; }
+.refresh-icon { font-size: 19px; line-height: 1; }
 .sidebar-footer label { display: flex; align-items: center; gap: 7px; margin: 0 3px; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .sidebar-footer label input { width: 14px; height: 14px; margin: 0; accent-color: var(--primary); }
 .sidebar-footer > #help { margin-top: 10px; border-color: transparent; background: transparent; color: #52524f; }
@@ -210,6 +212,7 @@ dialog input::placeholder, dialog textarea::placeholder { color: #858580; }
 .sidebar-collapsed .account-number { left: 34px; top: 35px; }
 .sidebar-collapsed .sidebar-footer { padding: 13px 12px; }
 .sidebar-collapsed .sidebar-footer > button { justify-content: center; }
+.sidebar-collapsed .sidebar-footer > #reload-all { flex-direction: column; gap: 2px; padding: 6px 1px; font-size: 10px; }
 .sidebar-collapsed .sidebar-footer > #help { padding: 9px 0; margin-top: 0; }
 .sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
 @media (max-width: 1100px) {

@@ -104,3 +104,40 @@ test('accounts use the matching local platform icon until a personal image is av
   assert.equal(ids.get('accounts').children.length,1);
   assert.equal(badge.textContent,'2');
 });
+
+test('batch refresh button forwards one request while the first one is pending', async () => {
+  const {ids,context,state,render}=fixture();
+  const calls=[];
+  let finish;
+  context.window.coze.reloadAll=()=>{
+    calls.push('reload-all');
+    return new Promise(resolve=>{finish=resolve;});
+  };
+  ids.get('reload-all').emit('click');
+  render(state);
+  ids.get('reload-all').emit('click');
+  assert.deepEqual(calls,['reload-all']);
+  assert.equal(ids.get('reload-all').disabled,true);
+  finish({ok:true,value:{refreshed:5,skipped:1,failed:0}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(ids.get('reload-all').disabled,false);
+  assert.match(ids.get('message').textContent,/5 个网页/);
+  state.accounts.forEach(account=>account.running=false);
+  render(state);
+  assert.equal(ids.get('reload-all').disabled,true);
+});
+
+test('Jiunai entry uses its brand icon and offers a manual profile', async () => {
+  const {state,render,ids,context}=fixture();
+  state.platforms={coze:{label:'扣子'},jiunai:{label:'久耐 GO',profileSync:false}};
+  state.accounts[0].platform='jiunai';
+  state.accounts[0].identityStatus='unconfirmed';
+  state.platformView='jiunai';
+  render(state);
+  assert.equal(ids.get('sync').disabled,true);
+  assert.equal(ids.get('accounts').children[0].children.find(e=>e.className==='account-details').children.find(e=>e.className==='account-state').textContent,'当前网页');
+  await vm.runInContext('editor()',context);
+  assert.equal(ids.get('account-platform').value,'jiunai');
+  assert.equal(ids.get('profile-name-field').hidden,true);
+  assert.equal(ids.get('profile-name').checked,false);
+});

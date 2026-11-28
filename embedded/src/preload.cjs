@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('coze', Object.freeze({
   clearAccountData: id => ipcRenderer.invoke('coze:clear-account-data', id),
   deleteAccount: id => ipcRenderer.invoke('coze:delete-account', id),
   navigation: action => ipcRenderer.invoke('coze:navigation', action),
+  reloadAll: () => ipcRenderer.invoke('coze:reload-all'),
   tab: id => ipcRenderer.invoke('coze:tab', id),
   closeTab: () => ipcRenderer.invoke('coze:close-tab'),
   openToolLink: key => ipcRenderer.invoke('coze:tool-link', key),

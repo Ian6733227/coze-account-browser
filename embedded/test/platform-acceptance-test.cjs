@@ -57,6 +57,7 @@ exports.run = async ({ win, browser, store, root }) => {
       const img = `<img src="${avatarURL}" alt="${name}">`;
       const markup = {
         coze: '',
+        jiunai: '<h1>久耐 GO 合成网页</h1>',
         doubao: `<img data-testid="chat_header_avatar_button" src="${avatarURL}"><span>${name}</span>`,
         aily: `<button data-testid="sidebar_footer_user_menu_trigger">${img}<span class="truncate">${name}</span></button>`,
         workbuddy: `<button class="user-menu-trigger" data-track-id="user_avatar_menu"><span class="user-menu-trigger-avatar">${img}</span><span class="user-menu-trigger-name">${name}</span></button>`,
@@ -68,7 +69,7 @@ exports.run = async ({ win, browser, store, root }) => {
         if (new URL(req.url).pathname === '/passport/account/info/v2/') return new Response(JSON.stringify(
           {message:'success',data:{user_id_str:'synthetic',name,avatar_url:avatarURL}}),
           {headers:{'Content-Type':'application/json'}});
-        return new Response(`<!doctype html><meta charset=utf-8><title>Platform fixture ${index}</title>${markup}`, {
+        return new Response(`<!doctype html><meta charset=utf-8><title>Platform fixture ${index}</title>${markup}<script>localStorage.setItem("reloadCount",String(Number(localStorage.getItem("reloadCount") || 0)+1))</script>`, {
           headers: { 'Content-Type': 'text/html; charset=utf-8' }
         });
       });
@@ -83,6 +84,7 @@ exports.run = async ({ win, browser, store, root }) => {
     }
     await until(() => accounts.every((account, index) => {
       const profile = store.get(account.id).profile;
+      if (platforms[account.platform || 'coze'].profileSync === false) return profile.name === '';
       return profile.name === identity(index) && profile.avatar.startsWith('data:image/png;base64,');
     }), 'automatic nicknames and avatars across five platforms');
     const custom = accounts.at(-1);
@@ -118,7 +120,7 @@ exports.run = async ({ win, browser, store, root }) => {
     await shell('document.querySelector("#add").click(); null');
     await until(() => shell('document.querySelector("#editor").open'), 'new account editor');
     assert.equal(await shell('document.querySelector("#account-platform").value'), 'qwenwork');
-    assert.equal(await shell('document.querySelector("#account-platform").options.length'), 5);
+    assert.equal(await shell('document.querySelector("#account-platform").options.length'), Object.keys(platforms).length);
     assert.equal(await shell('document.querySelector("#profile-name").checked'), true);
     await shell('document.querySelector("#cancel").click(); null');
     await until(() => !browser.overlay, 'new account editor dismissed');

@@ -184,3 +184,48 @@ test('one failing close cannot release the account while another close is still 
   assert.throws(()=>browser.select(id),{code:'ACCOUNT_PAUSING'});
   second.holdClose=false;Contents.prototype.close.call(second);await rejection;assert.equal(entry.closing,null);
 });
+
+test('batch refresh covers background tabs and preserves closed/busy account state', t => {
+  const {browser,store}=fixture(t), [first,second,closed,busy]=store.accounts;
+  browser.select(first.id);
+  browser.select(second.id);
+  browser.select(busy.id);
+  browser.select(first.id);
+  const entry=browser.entries.get(first.id);
+  const child=browser.makeTab(entry);
+  const calls=[];
+  for (const current of browser.entries.values()) {
+    for (const tab of current.tabs) tab.view.webContents.reload=()=>calls.push(tab.id);
+  }
+  browser.entries.get(busy.id).clearing=Promise.resolve();
+  const inFlight=browser.entries.get(second.id).tabs[0];
+  inFlight.view.webContents.isLoading=()=>true;
+  const beforeSelected=browser.selected;
+  const result=browser.reloadAll();
+  assert.equal(result.refreshed,2);
+  assert.equal(result.skipped,2);
+  assert.equal(result.failed,0);
+  assert.equal(calls.includes(child.id),true);
+  assert.equal(calls.includes(inFlight.id),false);
+  assert.equal(browser.entries.has(closed.id),false);
+  assert.equal(browser.selected,beforeSelected);
+  browser.overlay=true;
+  assert.throws(()=>browser.reloadAll(),{code:'UI_BUSY'});
+  browser.overlay=false;
+  browser.disposing=true;
+  assert.throws(()=>browser.reloadAll(),{code:'UI_BUSY'});
+});
+
+test('one reload failure still allows other open pages to refresh', t => {
+  const {browser,store}=fixture(t);
+  browser.select(store.accounts[0].id);
+  browser.select(store.accounts[1].id);
+  const [first,second]=[...browser.entries.values()];
+  first.tabs[0].view.webContents.reload=()=>{throw new Error('synthetic renderer failure');};
+  let reloads=0;
+  second.tabs[0].view.webContents.reload=()=>reloads++;
+  const result=browser.reloadAll();
+  assert.equal(result.failed,1);
+  assert.equal(result.refreshed,1);
+  assert.equal(reloads,1);
+});

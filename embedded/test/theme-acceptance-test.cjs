@@ -16,6 +16,14 @@ async function until(predicate, label) {
 
 exports.run = async ({win, browser, store, root}) => {
   const shell = code => win.webContents.executeJavaScript(code);
+  if (process.argv.includes('--theme-restart-check')) {
+    assert.equal(store.theme, 'graphite');
+    assert.equal(nativeTheme.themeSource, 'dark');
+    await until(() => shell('document.documentElement.dataset.theme === "graphite"'), 'theme restored on cold start');
+    assert.equal(await shell('document.documentElement.style.getPropertyValue("--surface")'), themes.graphite.colors.surface);
+    console.log('PASS theme persists through a full application process restart');
+    return;
+  }
   for (const entry of store.accounts) {
     await browser.entry(entry.id).session.protocol.handle('https', () => new Response(
       '<!doctype html><title>匿名测试网页</title><script>window.fixture="preserved"</script>',

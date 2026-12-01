@@ -14,6 +14,7 @@ async function until(fn, label) {
 async function ready(wc) { await until(() => !wc.isLoading() && wc.getURL().startsWith('http:'), 'local page load'); }
 async function probe(wc) { return wc.executeJavaScript('({cookie:document.cookie,stored:localStorage.getItem("identity"),node:typeof require,bridge:typeof window.coze})'); }
 exports.run = async ctx => {
+  if (process.argv.includes('--refresh-acceptance')) return require('./refresh-acceptance-test.cjs').run(ctx);
   if (process.argv.includes('--platform-acceptance')) return require('./platform-acceptance-test.cjs').run(ctx);
   if (process.argv.includes('--delete-acceptance')) return require('./delete-acceptance-test.cjs').run(ctx);
   // Optional synthetic suites share the same --self-test entry point as the regression below.
@@ -21,7 +22,7 @@ exports.run = async ctx => {
   if (process.argv.includes('--memory-check')) return require('./memory-test.cjs').run(ctx);
   const { app, win, browser, store, root } = ctx;
   assert.equal(await win.webContents.executeJavaScript('!document.getElementById("all") && typeof window.coze.openAll === "undefined"'), true);
-  assert.equal(await win.webContents.executeJavaScript('document.querySelector("footer span:last-child").textContent'), 'Chromium · ' + require('../package.json').version);
+  assert.equal(await win.webContents.executeJavaScript('document.querySelector("footer") === null'), true);
   const cli = async (...args) => {
     const env={...process.env,ELECTRON_RUN_AS_NODE:'1'};
     if (path.basename(process.execPath)==='CozeAccountBrowser') env.COZE_BROWSER_APP=path.resolve(path.dirname(process.execPath),'../..');

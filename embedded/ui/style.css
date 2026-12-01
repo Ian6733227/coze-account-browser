@@ -1,5 +1,5 @@
 /* Neutral surfaces and controls follow the current public Coze interface.
-   Native view bounds remain 232/76px wide, 43/76px top and 26px bottom. */
+   Native view bounds remain 232/76px wide, 43/76px top and 0px bottom. */
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: 13px;
@@ -140,6 +140,8 @@ nav { flex: 1; min-height: 0; overflow: auto; padding: 0 10px; }
 }
 .sidebar-footer { padding: 14px 14px 16px; border-top: 1px solid #e8e8e4; }
 .sidebar-footer > button { width: 100%; justify-content: flex-start; padding: 9px 11px; }
+.sidebar-footer > #reload-all { margin-bottom: 10px; }
+.refresh-icon { font-size: 19px; line-height: 1; }
 .sidebar-footer label { display: flex; align-items: center; gap: 7px; margin: 0 3px; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .sidebar-footer label input { width: 14px; height: 14px; margin: 0; accent-color: var(--primary); }
 .sidebar-footer > #help { margin-top: 10px; border-color: transparent; background: transparent; color: #52524f; }
@@ -161,7 +163,7 @@ header.multiple-pages { height: 76px; }
 .tab.active { border-bottom-color: var(--primary); background: #f3f3f0; color: var(--primary); }
 .close-tab { border: 0; padding: 4px 8px; color: var(--muted); font-size: 11px; }
 .tabs[hidden], [hidden] { display: none !important; }
-.empty { position: absolute; inset: 43px 0 26px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; background: #fff; text-align: center; }
+.empty { position: absolute; inset: 43px 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; background: #fff; text-align: center; }
 main:has(header.multiple-pages) .empty { top: 76px; }
 .empty-icon { display: grid; place-items: center; width: 60px; height: 60px; margin-bottom: 9px; }
 .empty-icon img { width: 54px; height: 54px; object-fit: contain; }
@@ -171,10 +173,9 @@ main:has(header.multiple-pages) .empty { top: 76px; }
 .empty-actions button { min-height: 36px; }
 .primary, .empty-actions .primary { border-color: var(--primary); background: var(--primary); color: #fff; }
 .primary:hover, .empty-actions .primary:hover { border-color: #34312e; background: #34312e; }
-footer { position: absolute; bottom: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 26px; padding: 0 13px; border-top: 1px solid #eeedea; background: #fafaf8; color: var(--muted); font-size: 10px; }
-footer > span:last-child { flex-shrink: 0; }
-#message { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#message.error { color: var(--error); }
+.sidebar-message { overflow-wrap: anywhere; }
+.sidebar-message:empty { display: none; }
+.sidebar-message.error { color: var(--error); }
 dialog { width: 440px; max-width: calc(100vw - 48px); max-height: calc(100dvh - 48px); overflow: auto; border: 1px solid #e7e5e4; border-radius: 20px; padding: 24px; background: #fff; color: var(--text); box-shadow: 0 16px 48px #0000001f; }
 dialog::backdrop { background: #0006; }
 dialog h2 { margin: 0 0 20px; font-size: 20px; font-weight: 600; text-wrap: balance; }
@@ -210,6 +211,7 @@ dialog input::placeholder, dialog textarea::placeholder { color: #858580; }
 .sidebar-collapsed .account-number { left: 34px; top: 35px; }
 .sidebar-collapsed .sidebar-footer { padding: 13px 12px; }
 .sidebar-collapsed .sidebar-footer > button { justify-content: center; }
+.sidebar-collapsed .sidebar-footer > #reload-all { flex-direction: column; gap: 2px; padding: 6px 1px; font-size: 10px; }
 .sidebar-collapsed .sidebar-footer > #help { padding: 9px 0; margin-top: 0; }
 .sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
 @media (max-width: 1100px) {
@@ -253,3 +255,5 @@ dialog input::placeholder, dialog textarea::placeholder { color: #858580; }
 .tools-links { display: flex; gap: 12px; margin-top: 20px; }
 .tools-links button { padding-inline: 0; border-color: transparent; background: transparent; color: #424b60; text-decoration: underline; text-underline-offset: 3px; }
 #tools-error { margin-top: 12px; }
+
+.sidebar-collapsed .sidebar-footer .sidebar-message:not(:empty) { display: block; margin: 6px 0 0; font-size: 10px; }

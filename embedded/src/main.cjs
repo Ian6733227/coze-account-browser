@@ -76,7 +76,7 @@ else {
       if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== shellURL) throw new Error('不允许访问。');
       try {
         if (quitInProgress) throw new Error('浏览器正在退出。');
-        if (browser.overlay && ['platform-menu','account-menu','select','sidebar','archive','pause','clear-account-data','delete-account','navigation','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
+        if (browser.overlay && ['platform-menu','account-menu','select','sidebar','archive','pause','clear-account-data','delete-account','navigation','reload-all','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
         return { ok: true, value: await fn(payload) };
       } catch (err) { notify.flush(); return { ok: false, error: err.message || '操作未完成。' }; }
     });
@@ -177,6 +177,7 @@ else {
       browser.onUpdate(true);
     });
     handle('navigation', action => { if (!['back','forward','reload','home','zoom-in','zoom-out','zoom-reset'].includes(action)) throw new Error('无效操作。'); browser.navigate(action); });
+    handle('reload-all', () => browser.reloadAll());
     handle('tab', id => browser.switchTab(id));
     handle('close-tab', () => browser.closeTab());
     handle('overlay', value => { if (typeof value !== 'boolean') throw new Error('无效操作。'); browser.setOverlay(value); });

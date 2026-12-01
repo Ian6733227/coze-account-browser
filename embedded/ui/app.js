@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let state = { accounts: [], tabs: [] }, editing = null, avatarMode = 'sync', customAvatar = '';
+let reloadPending = false, refreshSummary = '';
 const accountRows = new Map(), tabRows = new Map(), avatars = new WeakMap();
 function reconcile(parent, children) {
   const keep = new Set(children);
@@ -9,7 +10,7 @@ function reconcile(parent, children) {
 }
 async function invoke(promise) {
   try { const result = await promise; if (!result.ok) throw new Error(result.error); return result.value; }
-  catch (err) { $('message').textContent = err.message; $('message').className = 'error'; throw err; }
+  catch (err) { $('message').textContent = err.message; $('message').className = 'sidebar-message error'; throw err; }
 }
 function platformLabel(id) { return state.platforms?.[id]?.label || '扣子'; }
 function matchesView(account) { return !state.platformView || state.platformView === 'all' || (account.platform || 'coze') === state.platformView; }
@@ -146,6 +147,7 @@ function render(value) {
   $('status').classList.toggle('error', Boolean(current?.crashed || current?.pageError));
   $('archive').textContent = current?.archived ? '显示账号入口' : '隐藏账号入口';
   for (const id of ['edit','archive','pause','resume','sync']) $(id).disabled = !current;
+  $('reload-all').disabled = reloadPending || !state.accounts.some(a => a.running && !a.pausing);
   $('pause').disabled = !current?.running;
   for (const id of ['pause','resume']) $(id).disabled ||= current?.pausing === true;
   $('sync').disabled = !current?.running || current?.syncing || current?.pausing;
@@ -159,8 +161,8 @@ function render(value) {
   $('recover-reload').hidden = $('recover-home').hidden = !recovery;
   const confirmed = current?.identityStatus === 'confirmed';
   $('sync').title = confirmed ? `网页昵称读取于 ${new Date(current.identityCheckedAt).toLocaleString()}；头像不可用时显示默认图标，不代表登录或任务状态` : '头像与昵称可能是上次同步的缓存；登录后可重新同步';
-  $('message').textContent = state.error || '后台账号保持运行；关闭网页可释放该账号的网页内存。';
-  $('message').className = state.error ? 'error' : '';
+  $('message').textContent = state.error || refreshSummary;
+  $('message').className = state.error ? 'sidebar-message error' : 'sidebar-message';
   const multiple = state.tabs.length > 1;
   document.querySelector('header').classList.toggle('multiple-pages', multiple);
   $('tabs').hidden = !multiple;
@@ -281,6 +283,26 @@ $('clear-account-data').addEventListener('click', async () => {
 $('delete-account').addEventListener('click', async () => {
   const id = editing; if (!id) return;
   try { await closeEditor(); await invoke(window.coze.deleteAccount(id)); } catch { /* invoke displays the error. */ }
+});
+$('reload-all').addEventListener('click', async () => {
+  if (reloadPending) return;
+  reloadPending = true;
+  $('reload-all').disabled = true;
+  try {
+    const result = await invoke(window.coze.reloadAll());
+    const details = [];
+    if (result.skipped) details.push(result.skipped + ' 个网页正在加载或处理中');
+    if (result.failed) details.push(result.failed + ' 个网页未能刷新');
+    refreshSummary = result.refreshed
+      ? '已开始刷新 ' + result.refreshed + ' 个网页' + (details.length ? '，' + details.join('，') : '')
+      : details.length ? details.join('，') : '当前没有已打开的网页';
+    $('message').textContent = refreshSummary;
+    $('message').className = result.failed ? 'sidebar-message error' : 'sidebar-message';
+  } catch { /* invoke displays the error. */ }
+  finally {
+    reloadPending = false;
+    $('reload-all').disabled = !state.accounts.some(a => a.running && !a.pausing);
+  }
 });
 $('pause').addEventListener('click', () => invoke(window.coze.pause(state.selected)).catch(() => {}));
 $('resume').addEventListener('click', () => invoke(window.coze.select(state.selected)).catch(() => {}));

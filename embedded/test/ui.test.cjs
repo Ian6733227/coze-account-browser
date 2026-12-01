@@ -104,3 +104,25 @@ test('accounts use the matching local platform icon until a personal image is av
   assert.equal(ids.get('accounts').children.length,1);
   assert.equal(badge.textContent,'2');
 });
+
+test('batch refresh button forwards one request while the first one is pending', async () => {
+  const {ids,context,state,render}=fixture();
+  const calls=[];
+  let finish;
+  context.window.coze.reloadAll=()=>{
+    calls.push('reload-all');
+    return new Promise(resolve=>{finish=resolve;});
+  };
+  ids.get('reload-all').emit('click');
+  render(state);
+  ids.get('reload-all').emit('click');
+  assert.deepEqual(calls,['reload-all']);
+  assert.equal(ids.get('reload-all').disabled,true);
+  finish({ok:true,value:{refreshed:5,skipped:1,failed:0}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(ids.get('reload-all').disabled,false);
+  assert.match(ids.get('message').textContent,/5 个网页/);
+  state.accounts.forEach(account=>account.running=false);
+  render(state);
+  assert.equal(ids.get('reload-all').disabled,true);
+});

@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { trustedPage, profileScript, fetchAvatar, isDefaultAvatar } = require('./identity.cjs');
 const { platforms, matchesPlatform } = require('./platforms.cjs');
 const { deadline, flushEntry, closeTabs } = require('./closing.cjs');
-const LEFT = 232, COMPACT_LEFT = 76, TOP = 43, FOOT = 26;
+const LEFT = 232, COMPACT_LEFT = 76, TOP = 43, FOOT = 0;
 const safeURL = value => { try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; } };
 class AccountBrowser {
   constructor(win, store, home = 'https://www.coze.cn/') {
@@ -214,6 +214,29 @@ class AccountBrowser {
     if (!this.selected && first) { this.select(first.id); return; }
     this.rememberSelection();
     this.display(); this.onUpdate();
+  }
+  reloadAll() {
+    this.assertAvailable();
+    if (this.overlay) throw Object.assign(new Error('请先完成当前操作再刷新。'), { code: 'UI_BUSY' });
+    const result = { refreshed: 0, skipped: 0, failed: 0 };
+    for (const entry of this.entries.values()) {
+      for (const tab of entry.tabs) {
+        const wc = tab.view.webContents;
+        if (this.accountBusy(entry.id) || wc.isDestroyed() || wc.isLoading()) {
+          result.skipped++;
+          continue;
+        }
+        try {
+          tab.crashed = false;
+          wc.reload();
+          result.refreshed++;
+        } catch {
+          result.failed++;
+        }
+      }
+    }
+    this.display(); this.onUpdate(true);
+    return result;
   }
   activeTab() { const entry = this.entries.get(this.selected); return entry?.tabs.find(t => t.id === entry.active); }
   detach() {

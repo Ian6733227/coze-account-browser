@@ -54,6 +54,7 @@ exports.run = async ({win, browser, store, root}) => {
       const rgb = theme.colors.sidebar.slice(1).match(/../g).map(value => parseInt(value, 16)).join(', ');
       assert.equal(appearance.sidebar, 'rgb(' + rgb + ')');
       assert.equal(nativeTheme.themeSource, theme.scheme);
+      await until(async () => await browser.entries.get(first).tabs[0].view.webContents.executeJavaScript('matchMedia("(prefers-color-scheme: dark)").matches') === (theme.scheme === 'dark'), 'website color-scheme preference');
       assert.equal(new Store(root).theme, id);
       assert.deepEqual(fs.readFileSync(store.file), accountBytes);
       assert.deepEqual(ids(), originalIDs);

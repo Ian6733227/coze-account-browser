@@ -57,6 +57,7 @@ else {
     const store = new Store(root, testing || rootIndex >= 0 ? null : path.join(app.getPath('appData'), 'CozeAccounts', 'accounts.json'));
     nativeTheme.themeSource = themes[store.theme].scheme;
     win = new BrowserWindow({ width: 1280, height: 840, minWidth: 960, minHeight: 650,
+      show: !(testing && process.argv.includes('--hidden-test')),
       title: '智进化 AI 工作台', titleBarStyle: 'hiddenInset', backgroundColor: themes[store.theme].colors.surface,
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.on('close', event => {

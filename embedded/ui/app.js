@@ -12,6 +12,13 @@ async function invoke(promise) {
   try { const result = await promise; if (!result.ok) throw new Error(result.error); return result.value; }
   catch (err) { $('message').textContent = err.message; $('message').className = 'sidebar-message error'; throw err; }
 }
+function applyTheme(root = document.documentElement) {
+  const theme = state.themes?.[state.theme];
+  if (!root || !theme || root.dataset.theme === state.theme) return;
+  root.dataset.theme = state.theme;
+  root.style.colorScheme = theme.scheme;
+  for (const [name, color] of Object.entries(theme.colors)) root.style.setProperty('--' + name, color);
+}
 function platformLabel(id) { return state.platforms?.[id]?.label || '扣子'; }
 function matchesView(account) { return !state.platformView || state.platformView === 'all' || (account.platform || 'coze') === state.platformView; }
 function selected() { return state.accounts.find(a => a.id === state.selected); }
@@ -85,6 +92,11 @@ function bindAccountRow(button, id) {
 }
 function render(value) {
   state = value; const current = selected();
+  applyTheme();
+  applyTheme($('help-frame').contentDocument?.documentElement);
+  const themeName = state.themes?.[state.theme]?.label || '经典浅色';
+  $('theme').title = '切换主题 · ' + themeName;
+  $('theme').setAttribute('aria-label', '切换主题 · ' + themeName);
   document.body.classList.toggle('sidebar-collapsed', state.sidebarCollapsed === true);
   const toggleLabel = state.sidebarCollapsed ? '展开账号侧栏' : '收起账号侧栏';
   $('sidebar-toggle').title = toggleLabel; $('sidebar-toggle').setAttribute('aria-label', toggleLabel);
@@ -236,6 +248,8 @@ async function closeHelp() {
   showHelpTools(false);
   await invoke(window.coze.overlay(false)); $('help').focus();
 }
+$('theme').addEventListener('click', () => invoke(window.coze.themeMenu()).catch(() => {}));
+$('help-frame').addEventListener('load', () => applyTheme($('help-frame').contentDocument?.documentElement));
 $('help').addEventListener('click', () => openHelp().catch(() => {}));
 $('empty-help').addEventListener('click', () => openHelp().catch(() => {}));
 $('help-tools').addEventListener('click', () => showHelpTools($('tools-panel').hidden));

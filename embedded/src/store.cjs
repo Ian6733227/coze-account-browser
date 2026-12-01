@@ -5,6 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { safeResumeURL } = require('./resume.cjs');
 const { platforms, knownPlatform, matchesPlatform } = require('./platforms.cjs');
 const { atomicWrite } = require('./atomic-write.cjs');
+const { knownTheme } = require('./themes.cjs');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 function imageValue(value) { return typeof value === 'string' && value.length <= 160000 && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value) ? value : ''; }
 function validate(accounts) {
@@ -36,6 +37,7 @@ class Store {
     let ui = {};
     try { ui = JSON.parse(fs.readFileSync(this.uiFile, 'utf8')) || {}; } catch { /* Old or malformed UI state is optional. */ }
     this.sidebarCollapsed = ui.sidebarCollapsed === true;
+    this.theme = knownTheme(ui.theme) ? ui.theme : 'classic';
     this.platformView = knownPlatform(ui.platformView) ? ui.platformView : 'all';
     if (fs.existsSync(this.file)) {
       try { this.accounts = validate(JSON.parse(fs.readFileSync(this.file, 'utf8'))); }
@@ -75,8 +77,14 @@ class Store {
     this.writeUI(this.sidebarCollapsed, this.resume, this.sidebarOrder, view);
     this.platformView = view;
   }
-  writeUI(sidebarCollapsed, resume, sidebarOrder = this.sidebarOrder, platformView = this.platformView) {
-    atomicWrite(this.uiFile, JSON.stringify({ sidebarCollapsed, resume, sidebarOrder, platformView }) + '\n');
+  setTheme(theme) {
+    if (!knownTheme(theme)) throw new Error('请选择有效的主题。');
+    if (theme === this.theme) return;
+    this.writeUI(this.sidebarCollapsed, this.resume, this.sidebarOrder, this.platformView, theme);
+    this.theme = theme;
+  }
+  writeUI(sidebarCollapsed, resume, sidebarOrder = this.sidebarOrder, platformView = this.platformView, theme = this.theme) {
+    atomicWrite(this.uiFile, JSON.stringify({ sidebarCollapsed, resume, sidebarOrder, platformView, theme }) + '\n');
   }
   orderedAccounts() {
     const accounts = new Map(this.accounts.map(account => [account.id, account]));

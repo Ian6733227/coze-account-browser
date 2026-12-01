@@ -3,6 +3,7 @@ const { WebContentsView, session } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { trustedPage, profileScript, fetchAvatar, isDefaultAvatar } = require('./identity.cjs');
 const { platforms, matchesPlatform } = require('./platforms.cjs');
+const { themes } = require('./themes.cjs');
 const { deadline, flushEntry, closeTabs } = require('./closing.cjs');
 const LEFT = 232, COMPACT_LEFT = 76, TOP = 43, FOOT = 0;
 const safeURL = value => { try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; } };
@@ -355,7 +356,7 @@ class AccountBrowser {
     this.display(); this.onUpdate(true);
   }
   state() {
-    return { selected: this.selected, sidebarCollapsed: this.store.sidebarCollapsed, sidebarOrder: this.store.sidebarOrder, platformView: this.store.platformView, platforms, accounts: this.store.accounts.map(a => {
+    return { selected: this.selected, theme: this.store.theme, themes, sidebarCollapsed: this.store.sidebarCollapsed, sidebarOrder: this.store.sidebarOrder, platformView: this.store.platformView, platforms, accounts: this.store.accounts.map(a => {
       const entry = this.entries.get(a.id), tabs = entry?.tabs || [];
       const syncedAvatar = isDefaultAvatar(a.profile.avatar) ? '' : a.profile.avatar;
       return { ...a, syncedAvatar, platform: a.platform || 'coze', displayName: a.useProfileName && a.profile.name ? a.profile.name : a.name,

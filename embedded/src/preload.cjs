@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('coze', Object.freeze({
   state: () => ipcRenderer.invoke('coze:state'),
   platformMenu: () => ipcRenderer.invoke('coze:platform-menu'),
+  themeMenu: () => ipcRenderer.invoke('coze:theme-menu'),
   sidebar: collapsed => ipcRenderer.invoke('coze:sidebar', collapsed),
   accountMenu: (id, x, y, showArchived) => ipcRenderer.invoke('coze:account-menu', { id, x, y, showArchived }),
   select: id => ipcRenderer.invoke('coze:select', id),

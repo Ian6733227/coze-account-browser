@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, Menu, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, dialog, shell, nativeTheme } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -14,6 +14,7 @@ const { checkedVersion } = require('./compatibility.cjs');
 const { request } = require('./control-transport.cjs');
 const { platforms } = require('./platforms.cjs');
 const { deadline } = require('./closing.cjs');
+const { themes } = require('./themes.cjs');
 const TOOL_LINKS = Object.freeze({
   remoteDisplay: 'https://soft.jiunai.tech/mac-remote-display/',
   displayControl: 'https://soft.jiunai.tech/mac-display-control/',
@@ -54,8 +55,9 @@ else {
       iconPath: path.join(__dirname, '../assets/zhijinhua-app.png'),
       copyright: '智进化 · 多账号工作台' });
     const store = new Store(root, testing || rootIndex >= 0 ? null : path.join(app.getPath('appData'), 'CozeAccounts', 'accounts.json'));
+    nativeTheme.themeSource = themes[store.theme].scheme;
     win = new BrowserWindow({ width: 1280, height: 840, minWidth: 960, minHeight: 650,
-      title: '智进化 AI 工作台', titleBarStyle: 'hiddenInset', backgroundColor: '#f6f7fb',
+      title: '智进化 AI 工作台', titleBarStyle: 'hiddenInset', backgroundColor: themes[store.theme].colors.surface,
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.on('close', event => {
       if (quitting) return;
@@ -76,7 +78,7 @@ else {
       if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== shellURL) throw new Error('不允许访问。');
       try {
         if (quitInProgress) throw new Error('浏览器正在退出。');
-        if (browser.overlay && ['platform-menu','account-menu','select','sidebar','archive','pause','clear-account-data','delete-account','navigation','reload-all','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
+        if (browser.overlay && ['platform-menu','theme-menu','account-menu','select','sidebar','archive','pause','clear-account-data','delete-account','navigation','reload-all','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
         return { ok: true, value: await fn(payload) };
       } catch (err) { notify.flush(); return { ok: false, error: err.message || '操作未完成。' }; }
     });
@@ -86,6 +88,21 @@ else {
       return shell.openExternal(TOOL_LINKS[key]);
     });
     handle('sidebar', value => browser.setSidebarCollapsed(value));
+    handle('theme-menu', () => {
+      const menu = Menu.buildFromTemplate(Object.entries(themes).map(([id, theme]) => ({
+        label: theme.label, type: 'radio', checked: store.theme === id,
+        click: () => {
+          if (browser.overlay || quitInProgress) return;
+          try {
+            store.setTheme(id);
+            nativeTheme.themeSource = theme.scheme;
+            win.setBackgroundColor(theme.colors.surface);
+            browser.onUpdate(true);
+          } catch (error) { dialog.showErrorBox('主题保存失败', error.message); }
+        }
+      })));
+      menu.popup({window: win});
+    });
     handle('select', id => { store.get(id); browser.select(id); return browser.state(); });
     handle('platform-menu', () => {
       const options = [['all', '全部平台'], ...Object.entries(platforms).map(([id, platform]) => [id, platform.label])];

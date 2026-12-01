@@ -17,7 +17,8 @@ exports.run = async ({win, browser, store}) => {
     const entry = browser.entry(account.id);
     await entry.session.protocol.handle('https', () => new Response(`<!doctype html><meta charset="utf-8"><title>合成账号 ${index + 1}</title>
       <body style="font:24px sans-serif;padding:40px"><h1>合成测试网页 ${index + 1}</h1><p>没有真实账号资料</p>
-      <script>document.cookie='fixture=${index}; Max-Age=86400; SameSite=Lax; Secure';localStorage.setItem('reloads',String(Number(localStorage.getItem('reloads')||0)+1));</script>`));
+      <script>document.cookie='fixture=${index}; Max-Age=86400; SameSite=Lax; Secure';localStorage.setItem('reloads',String(Number(localStorage.getItem('reloads')||0)+1));</script>`,
+      {headers: {'Content-Type': 'text/html; charset=utf-8'}}));
   }
   browser.openStartupAccounts();
   const first = store.accounts[0];

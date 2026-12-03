@@ -6,6 +6,8 @@
 
 发布时运行 `node scripts/create-update-manifest.cjs ZIP VERSION PRIVATE_KEY_FILE OUTPUT`。私钥仅保存在发布者机器的受限目录，不能入库或打包。GitHub Release 必须同时包含 `update-macos-arm64.json` 与 `ZhijinhuaAIWorkbench-VERSION-macos-arm64.zip`；官网同步相同字节到 `/updates/ai-workbench/macos-arm64.json` 和 既有下载限额网关 `/download/zhijinhua-ai-workbench-版本数字`，不公开静态 ZIP 绕过限额。
 
-安装仅支持直接位于 `/Applications` 或当前用户 `~/Applications` 下、父目录可写的普通 app。下载暂存在同磁盘的私有目录。退出完成且登录资料保存成功才写退出回执；独立 helper 见到回执及原进程退出后取得每应用锁、重核旧版指纹，再以 rename 替换。中途失败恢复旧 app；完成后旧 app 保留在该暂存目录的 `previous.app`。用户资料目录始终原地保留。若新版启动后发现问题，正常退出新版，再用保留的旧 app 恢复应用本体。启动请求失败会留下 result.json 与旧包，人工恢复即可；不承诺检测所有启动后业务故障。
+安装仅支持直接位于 `/Applications` 或当前用户 `~/Applications` 下、父目录可写的普通 app。下载暂存在同磁盘的私有目录。退出完成且登录资料保存成功才写退出回执；独立 helper 见到回执及原进程退出后取得每应用锁、重核旧版指纹，再以 rename 替换。中途失败恢复旧 app；完成后旧 app 保留在该暂存目录的 `previous.app`。用户资料目录始终原地保留。若新版启动后发现问题，正常退出新版，再用保留的旧 app 恢复应用本体。失败会尝试重新打开应用，并在下次启动提示原因和旧包位置。下载失败仅删除本次新建的暂存目录；准备好的安装内容在重启后复用，避免重复下载。解压及校验在异步子进程执行。若helper被强制终止而遗留更新锁，会明确报出锁路径，保留旧包和现场，须人工核清后恢复；不自动删除可能仍在使用的锁和历史回退包。不承诺检测所有启动后业务故障。
 
 本版本未改久耐 GO/portal 的冻结接入，也未实现跨设备更新、Windows/Intel 包、第三方平台自动登录或积分领取。平台登录状态和页面操作由用户实际验收。
+
+升级后若 macOS 要求访问应用的安全存储，请本人核对应用名称并决定授权；拒绝可能令网页无法读取原有登录态。应用本体替换不会删除账号资料。

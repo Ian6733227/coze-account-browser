@@ -86,6 +86,9 @@ test('native download verification, fallback and replacement preserve the existi
   }});
   await updater.check();await updater.download();
   assert.equal(updater.state.phase,'ready');
+  const restored=new Updater({...f,version:'2.4.14',appPath:target,fetch:async()=>{throw new Error('no redownload');}});
+  assert.equal((await restored.check()).phase,'ready');
+  assert.equal(restored.prepared.stage,updater.prepared.stage);
   const p=updater.prepared;t.after(()=>fs.rmSync(p.stage,{recursive:true,force:true}));
   const plan={target,incoming:p.incoming,backup:path.join(p.stage,'previous.app'),oldVersion:'2.4.14',version:'2.4.15',expected:fingerprint(target)};
   const original=fingerprint(target);

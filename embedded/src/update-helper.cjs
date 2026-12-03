@@ -43,7 +43,9 @@ async function install(plan, operations = fs) {
   verifyBundle(plan.target, plan.oldVersion);
   verifyBundle(plan.incoming, plan.version);
   const lock = path.join(path.dirname(plan.target), '.' + path.basename(plan.target) + '.update.lock');
-  fs.mkdirSync(lock, {mode:0o700});
+  try { fs.mkdirSync(lock, {mode:0o700}); }
+  catch (error) { throw new Error('更新锁未释放，请保留当前应用并检查 ' + lock + '：' + error.message); }
+  fs.writeFileSync(path.join(lock,'owner.json'),JSON.stringify({pid:process.pid,at:Date.now()}),{mode:0o600});
   let moved = false;
   try {
     if (fingerprint(plan.target) !== plan.expected) throw new Error('应用已经变化，本次停止。');
@@ -55,11 +57,15 @@ async function install(plan, operations = fs) {
     return {phase:'installed', version:plan.version, backup:plan.backup};
   } catch (error) {
     if (moved) {
-      if (fs.existsSync(plan.target)) fs.renameSync(plan.target, path.join(directory, 'failed-update.app'));
-      fs.renameSync(plan.backup, plan.target);
+      const failures=[];
+      try { if (fs.existsSync(plan.target)) fs.renameSync(plan.target, path.join(directory, 'failed-update.app')); }
+      catch (rollback) { failures.push(rollback.message); }
+      try { if (!fs.existsSync(plan.target)) fs.renameSync(plan.backup, plan.target); }
+      catch (rollback) { failures.push(rollback.message); }
+      if (failures.length) error.message += '；回退未确认：' + failures.join('；') + '。旧包位置：' + plan.backup;
     }
     throw error;
-  } finally { fs.rmdirSync(lock); }
+  } finally { fs.unlinkSync(path.join(lock,'owner.json')); fs.rmdirSync(lock); }
 }
 async function waitForShutdown(plan) {
   const deadline = Date.now() + 90000;
@@ -76,16 +82,21 @@ async function waitForShutdown(plan) {
 async function main(planFile) {
   const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
   const resultFile = path.join(path.dirname(planFile), 'result.json');
+  const record = result => { for(const file of [resultFile,plan.result].filter(Boolean)) { try {fs.writeFileSync(file,JSON.stringify({...result,at:Date.now()}),{mode:0o600});} catch {} } };
+  const reopen = () => {const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;execFileSync('/usr/bin/open',['-a',plan.target],{env,timeout:15000});};
   try {
     await waitForShutdown(plan);
     const result = await install(plan);
-    fs.writeFileSync(resultFile, JSON.stringify(result), {mode:0o600});
-    const env = {...process.env}; delete env.ELECTRON_RUN_AS_NODE;
-    execFileSync('/usr/bin/open', ['-a', plan.target], {env, timeout:15000});
+    record(result);
+    reopen();
   } catch (error) {
-    fs.writeFileSync(resultFile, JSON.stringify({phase:'failed',message:error.message}), {mode:0o600});
+    record({phase:'failed',message:error.message,backup:plan.backup});
+    try {reopen();} catch {}
     process.exitCode = 1;
   }
 }
-if (require.main === module) main(process.argv[2]);
+if (require.main === module) {
+  if(process.argv[2] === '--verify-bundle') {verifyBundle(process.argv[3],process.argv[4]);}
+  else main(process.argv[2]);
+}
 module.exports = {fingerprint, verifyBundle, allowedTarget, install, waitForShutdown};

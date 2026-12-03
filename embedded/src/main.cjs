@@ -102,6 +102,7 @@ else {
             detail:'请先保存网页中的编辑。应用会正常保存登录资料、退出并重新打开，旧版应用保留作回退。',
             buttons:['稍后','重启更新'], defaultId:0, cancelId:0});
           if (answer.response !== 1) return;
+          if (quitInProgress) return;
           await updater.launchInstaller();
           app.quit();
         } catch (error) { dialog.showErrorBox('更新未完成', error.message); }
@@ -261,6 +262,11 @@ else {
     ]));
     await win.loadURL(shellURL);
     if (!testing) browser.openStartupAccounts();
+    if (!testing && updater.lastResult?.phase === 'failed' && !updater.lastResult.notified) {
+      dialog.showErrorBox('上次更新未完成',updater.lastResult.message + '\n旧应用保留在：' + updater.lastResult.backup);
+      updater.lastResult.notified=true;
+      fs.writeFileSync(updater.resultFile,JSON.stringify(updater.lastResult),{mode:0o600});
+    }
     if (!process.argv.includes('--no-control')) control = await startControl({browser,store,win,updater,version:app.getVersion(),isBusy:() => quitInProgress});
     if (!testing && app.isPackaged) updater.start();
     if (testing) {

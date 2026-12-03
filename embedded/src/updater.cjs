@@ -151,7 +151,7 @@ class Updater {
       const nonce = crypto.randomBytes(24).toString('hex');
       const started = execFileSync('/bin/ps', ['-p',String(process.pid),'-o','lstart='], {encoding:'utf8'}).trim();
       const plan = {target:this.appPath, incoming, backup:path.join(stage,'previous.app'), oldVersion:this.version,
-        version:data.version, expected:fingerprint(this.appPath), pid:process.pid, started, nonce, result:this.resultFile, shutdown:path.join(work,'shutdown-ok')};
+        version:data.version, expected:fingerprint(this.appPath), pid:process.pid, started, nonce, relaunchArgs:['--data-root',this.root,...(this.testRelaunchArgs || [])], result:this.resultFile, shutdown:path.join(work,'shutdown-ok')};
       for (const name of ['update-helper.cjs','update-protocol.cjs']) fs.copyFileSync(path.join(__dirname,name),path.join(work,name));
       const planFile = path.join(work,'plan.json');
       fs.writeFileSync(planFile, JSON.stringify(plan), {mode:0o600, flag:'wx'});

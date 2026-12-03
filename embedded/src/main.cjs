@@ -269,10 +269,6 @@ else {
     }
     if (!process.argv.includes('--no-control')) control = await startControl({browser,store,win,updater,version:app.getVersion(),isBusy:() => quitInProgress});
     if (!testing && app.isPackaged) updater.start();
-    if (testing) {
-      try { await require(process.argv.includes('--background-check') ? '../test/background-test.cjs' : '../test/browser-test.cjs').run({ app, win, browser, store, updater, root }); await control?.close(); await browser.dispose(); app.exit(0); }
-      catch (err) { console.error('BROWSER_TEST_FAILED', err?.stack || String(err)); await control?.close(); await browser.dispose(); app.exit(1); }
-    } else {
       app.on('before-quit', event => {
         if (quitting) return;
         event.preventDefault(); if (quitInProgress) return; quitInProgress = true;
@@ -290,6 +286,10 @@ else {
           fs.rmSync(warningFile, { force: true }); quitting = true; app.quit();
         })().catch(() => { console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); });
       });
+    if (testing) {
+      try { await require(process.argv.includes('--background-check') ? '../test/background-test.cjs' : '../test/browser-test.cjs').run({ app, win, browser, store, updater, root }); if(process.argv.includes('--update-e2e-install')) app.quit(); else {await control?.close(); await browser.dispose(); app.exit(0);} }
+      catch (err) { console.error('BROWSER_TEST_FAILED', err?.stack || String(err)); await control?.close(); await browser.dispose(); app.exit(1); }
     }
+
   }).catch(err => { dialog.showErrorBox('启动失败', err.message); app.exit(1); });
 }

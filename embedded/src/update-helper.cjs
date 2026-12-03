@@ -83,7 +83,7 @@ async function main(planFile) {
   const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
   const resultFile = path.join(path.dirname(planFile), 'result.json');
   const record = result => { for(const file of [resultFile,plan.result].filter(Boolean)) { try {fs.writeFileSync(file,JSON.stringify({...result,at:Date.now()}),{mode:0o600});} catch {} } };
-  const reopen = () => {const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;execFileSync('/usr/bin/open',['-a',plan.target],{env,timeout:15000});};
+  const reopen = () => {const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;execFileSync('/usr/bin/open',['-a',plan.target,'--args',...(plan.relaunchArgs || [])],{env,timeout:15000});};
   try {
     await waitForShutdown(plan);
     const result = await install(plan);

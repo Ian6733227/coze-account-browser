@@ -32,10 +32,17 @@ run('xattr', ['-cr', app]);
 run('codesign', ['--force', '--deep', '--sign', '-', app]);
 run('codesign', ['--verify', '--deep', '--strict', app]);
 fs.mkdirSync(dist, { recursive: true });
-run('ditto', ['--norsrc', '--noextattr', app, path.join(dist, archiveBundle)]);
+const publicStage = fs.mkdtempSync(path.join(os.tmpdir(), 'coze-public-package-'));
+const publicApp = path.join(publicStage, displayName + '.app');
+run('ditto', ['--norsrc','--noextattr',app,publicApp]);
+run('ditto', ['--norsrc','--noextattr',publicApp,path.join(dist,displayName + '.app')]);
 const zip = path.join(dist, `${displayName}-${version}.zip`);
-run('ditto', ['-c', '-k', '--norsrc', '--noextattr', '--keepParent', app, zip]);
+run('ditto', ['-c','-k','--norsrc','--noextattr','--keepParent',publicApp,zip]);
+// Existing 2.4.14 clients require the old ZIP root. Keep this separate from the
+// newly branded manual installer; both apps contain identical signed bytes.
+const updateArchive = path.join(dist, `ZhijinhuaAIWorkbench-${version}-update-macos-arm64.zip`);
+run('ditto', ['-c','-k','--norsrc','--noextattr','--keepParent',app,updateArchive]);
 const manifest = path.join(dist, `build-${path.basename(stage)}.tmp`);
-fs.writeFileSync(manifest, JSON.stringify({ version, electron: electronVersion, arch: process.arch, stage: app, archive: zip }, null, 2) + '\n');
+fs.writeFileSync(manifest, JSON.stringify({ version, electron: electronVersion, arch: process.arch, stage: app, publicStage: publicApp, archive: zip, updateArchive }, null, 2) + '\n');
 fs.renameSync(manifest, path.join(dist, 'build.json'));
 console.log(`Signed staging app: ${app}\nPackage: ${zip}`);

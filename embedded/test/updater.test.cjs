@@ -15,7 +15,7 @@ function fixture(t) {
   const sign=data=>{const b=Buffer.from(JSON.stringify(data));return {payload:b.toString('base64'),signature:crypto.sign(null,b,keys.privateKey).toString('base64')};};
   const data={schema:1,appId:APP_ID,platform:'darwin',arch:'arm64',version:'2.4.15',size:3,
     sha256:crypto.createHash('sha256').update('zip').digest('hex'),
-    urls:['https://soft.jiunai.tech/downloads/ai-workbench/test.zip','https://github.com/Ian6733227/coze-account-browser/releases/download/v2.4.15/test.zip']};
+    urls:['https://soft.jiunai.tech/download/zhijinhua-ai-workbench-2415','https://github.com/Ian6733227/coze-account-browser/releases/download/v2.4.15/test.zip']};
   return {root,publicKey,sign,data};
 }
 test('signed metadata rejects tampering, foreign apps and unsafe download links',t=>{

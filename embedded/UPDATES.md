@@ -4,7 +4,7 @@
 
 更新说明用发布专用 Ed25519 私钥签名，客户端只带公钥 `src/update-public-key.pem`；安装前核对包大小、SHA256、应用标识、版本及 macOS bundle 签名。当前应用为 ad-hoc 签名，不是 Apple Developer ID 公证。更新渠道签名与 Apple 签名是两个独立用途。
 
-发布时运行 `node scripts/create-update-manifest.cjs ZIP VERSION PRIVATE_KEY_FILE OUTPUT`。私钥仅保存在发布者机器的受限目录，不能入库或打包。GitHub Release 必须同时包含 `update-macos-arm64.json` 与 `ZhijinhuaAIWorkbench-VERSION-macos-arm64.zip`；官网同步相同字节到 `/updates/ai-workbench/macos-arm64.json` 和 `/downloads/ai-workbench/`。
+发布时运行 `node scripts/create-update-manifest.cjs ZIP VERSION PRIVATE_KEY_FILE OUTPUT`。私钥仅保存在发布者机器的受限目录，不能入库或打包。GitHub Release 必须同时包含 `update-macos-arm64.json` 与 `ZhijinhuaAIWorkbench-VERSION-macos-arm64.zip`；官网同步相同字节到 `/updates/ai-workbench/macos-arm64.json` 和 既有下载限额网关 `/download/zhijinhua-ai-workbench-版本数字`，不公开静态 ZIP 绕过限额。
 
 安装仅支持直接位于 `/Applications` 或当前用户 `~/Applications` 下、父目录可写的普通 app。下载暂存在同磁盘的私有目录。退出完成且登录资料保存成功才写退出回执；独立 helper 见到回执及原进程退出后取得每应用锁、重核旧版指纹，再以 rename 替换。中途失败恢复旧 app；完成后旧 app 保留在该暂存目录的 `previous.app`。用户资料目录始终原地保留。若新版启动后发现问题，正常退出新版，再用保留的旧 app 恢复应用本体。启动请求失败会留下 result.json 与旧包，人工恢复即可；不承诺检测所有启动后业务故障。
 

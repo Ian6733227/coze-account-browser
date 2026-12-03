@@ -18,7 +18,7 @@ function allowedDownload(value) {
     const u = new URL(value);
     if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash) return false;
     return (u.hostname === 'github.com' && u.pathname.startsWith('/Ian6733227/coze-account-browser/releases/download/')) ||
-      (u.hostname === 'soft.jiunai.tech' && u.pathname.startsWith('/downloads/ai-workbench/'));
+      (u.hostname === 'soft.jiunai.tech' && /^\/download\/zhijinhua-ai-workbench-\d+$/.test(u.pathname));
   } catch { return false; }
 }
 function verifyManifest(envelope, publicKey) {

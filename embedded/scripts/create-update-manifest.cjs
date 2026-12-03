@@ -4,10 +4,10 @@ const {APP_ID, verifyManifest} = require('../src/update-protocol.cjs');
 const [archive, version, privateKeyFile, output] = process.argv.slice(2);
 if (!archive || !version || !privateKeyFile || !output) throw new Error('Usage: create-update-manifest archive version private-key-file output');
 const bytes = fs.readFileSync(archive);
-const name = 'ZhijinhuaAIWorkbench-' + version + '-macos-arm64.zip';
+const name = 'ZhijinhuaAIWorkbench-' + version + '-update-macos-arm64.zip';
 const data = {schema:1, appId:APP_ID, platform:'darwin', arch:'arm64', version, size:bytes.length,
   sha256:crypto.createHash('sha256').update(bytes).digest('hex'),
-  urls:['https://soft.jiunai.tech/download/zhijinhua-ai-workbench-' + version.replaceAll('.',''),
+  urls:['https://soft.jiunai.tech/download/zhijinhua-ai-workbench-' + version.replaceAll('.','') + '00',
     'https://github.com/Ian6733227/coze-account-browser/releases/download/v' + version + '/' + name]};
 const payload = Buffer.from(JSON.stringify(data));
 const signature = crypto.sign(null,payload,fs.readFileSync(privateKeyFile));

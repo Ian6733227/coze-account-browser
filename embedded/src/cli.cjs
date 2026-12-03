@@ -6,7 +6,7 @@ const { spawn } = require('node:child_process');
 const { request, endpoint } = require('./control-transport.cjs');
 const version = require('../package.json').version;
 const { checkedVersion } = require('./compatibility.cjs');
-const HELP = `coze-browser — 智进化 AI 工作台本机控制 CLI ${version}
+const HELP = `coze-browser — 智进化 AI 聚合工作台本机控制 CLI ${version}
   coze-browser launch                         启动应用并等待控制通道就绪
   coze-browser accounts                       列出账号编号、固定ID、名称与运行状态
   coze-browser status                         查询当前账号和页面加载状态
@@ -53,7 +53,7 @@ async function launch(root,timeout) {
   catch (error) {
     if (!['ENOENT','ECONNREFUSED'].includes(error.code)) throw error;
   }
-  const appNames = ['智进化 AI 工作台.app', '扣子账号浏览器.app'];
+  const appNames = ['智进化 AI 聚合工作台.app', '智进化 AI 工作台.app', '扣子账号浏览器.app'];
   const candidates = [path.join(os.homedir(), 'Applications'), '/Applications']
     .flatMap(directory => appNames.map(name => path.join(directory, name)));
   const appPath = process.env.COZE_BROWSER_APP || candidates.find(candidate =>

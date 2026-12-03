@@ -37,14 +37,15 @@ exports.run = async ({win, browser, store, root}) => {
   const originalPopup = Menu.prototype.popup;
   let themeChoice;
   Menu.prototype.popup = function () {
-    const choice = this.items.find(item => item.label === themeChoice);
+    const target = themeChoice === '使用帮助与视频教程' ? this : this.items.find(item => item.label === '主题').submenu;
+    const choice = target.items.find(item => item.label === themeChoice);
     assert.ok(choice, 'theme menu contains ' + themeChoice);
     choice.click();
   };
   try {
     for (const [id, theme] of Object.entries(themes)) {
       themeChoice = theme.label;
-      await shell('document.querySelector("#theme").click(); null');
+      await shell('document.querySelector("#more").click(); null');
       await until(() => shell(`document.documentElement.dataset.theme === ${JSON.stringify(id)}`), 'theme applied');
       const appearance = await shell(`({surface:document.documentElement.style.getPropertyValue('--surface'),
         text:document.documentElement.style.getPropertyValue('--text'),
@@ -63,8 +64,8 @@ exports.run = async ({win, browser, store, root}) => {
       for (const compact of [false, true]) {
         browser.setSidebarCollapsed(compact);
         await until(() => shell(`document.body.classList.contains('sidebar-collapsed') === ${compact}`), 'sidebar mode');
-        const button = await shell(`(() => {const e=document.querySelector('#theme'),r=e.getBoundingClientRect();return {text:e.innerText,width:r.width,bottom:r.bottom,height:innerHeight};})()`);
-        assert.match(button.text, /主题/);
+        const button = await shell(`(() => {const e=document.querySelector('#more'),r=e.getBoundingClientRect();return {text:e.innerText,width:r.width,bottom:r.bottom,height:innerHeight};})()`);
+        assert.match(button.text, /更多/);
         assert.ok(button.width > 20 && button.bottom <= button.height);
       }
       browser.setSidebarCollapsed(false);
@@ -73,7 +74,8 @@ exports.run = async ({win, browser, store, root}) => {
       await until(() => shell('document.querySelector("#editor").open'), 'editor opened');
       await shell('document.querySelector("#cancel").click(); null');
       await until(() => !browser.overlay, 'editor closed');
-      await shell('document.querySelector("#help").click(); null');
+      themeChoice='使用帮助与视频教程';
+      await shell('document.querySelector("#more").click(); null');
       await until(() => shell(`document.querySelector('#help-frame').contentDocument?.documentElement.dataset.theme === ${JSON.stringify(id)}`), 'help theme applied');
       await shell('document.querySelector("#help-close").click(); null');
       await until(() => !browser.overlay, 'help closed');

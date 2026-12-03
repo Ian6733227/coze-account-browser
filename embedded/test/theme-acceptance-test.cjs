@@ -84,6 +84,6 @@ exports.run = async ({win, browser, store, root}) => {
     }
     assert.equal(await shell('document.querySelector("footer") === null'), true);
     assert.equal(await shell('document.querySelector("#reload-all").disabled'), false);
-    console.log('PASS six themes through native picker, help/editor, compact/expanded access, persistence and unchanged accounts/live pages');
+    console.log('PASS eleven themes through native picker, help/editor, compact/expanded access, persistence and unchanged accounts/live pages');
   } finally { Menu.prototype.popup = originalPopup; }
 };

@@ -18,7 +18,7 @@ function contrast(first, second) {
 }
 
 test('each bundled theme has readable text, selected rows and primary controls', () => {
-  assert.equal(Object.keys(themes).length, 6);
+  assert.equal(Object.keys(themes).length, 11);
   for (const [id, theme] of Object.entries(themes)) {
     assert.equal(knownTheme(id), true);
     for (const color of Object.values(theme.colors)) assert.match(color, /^#[0-9a-f]{6}$/);

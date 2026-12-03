@@ -92,6 +92,10 @@ function bindAccountRow(button, id) {
 }
 function render(value) {
   state = value; const current = selected();
+  const update = state.updater;
+  const updateLabels = {checking:'检查中…',downloading:'下载中…',ready:'重启更新',available:'发现新版',error:'更新重试'};
+  $('update-label').textContent = updateLabels[update?.phase] || '更新';
+  $('update').title = update?.message || '检查更新';
   applyTheme();
   applyTheme($('help-frame').contentDocument?.documentElement);
   const themeName = state.themes?.[state.theme]?.label || '经典浅色';
@@ -159,6 +163,8 @@ function render(value) {
   $('status').classList.toggle('error', Boolean(current?.crashed || current?.pageError));
   $('archive').textContent = current?.archived ? '显示账号入口' : '隐藏账号入口';
   for (const id of ['edit','archive','pause','resume','sync']) $(id).disabled = !current;
+  $('reload-all').title = '刷新所有已打开的网页；刷新前请保存编辑。右键设置定时刷新' +
+    (state.refreshMinutes ? '（每 ' + state.refreshMinutes + ' 分钟）' : '');
   $('reload-all').disabled = reloadPending || !state.accounts.some(a => a.running && !a.pausing);
   $('pause').disabled = !current?.running;
   for (const id of ['pause','resume']) $(id).disabled ||= current?.pausing === true;
@@ -248,6 +254,7 @@ async function closeHelp() {
   showHelpTools(false);
   await invoke(window.coze.overlay(false)); $('help').focus();
 }
+$('update').addEventListener('click', () => invoke(window.coze.updateMenu()).catch(() => {}));
 $('theme').addEventListener('click', () => invoke(window.coze.themeMenu()).catch(() => {}));
 $('help-frame').addEventListener('load', () => applyTheme($('help-frame').contentDocument?.documentElement));
 $('help').addEventListener('click', () => openHelp().catch(() => {}));
@@ -298,6 +305,7 @@ $('delete-account').addEventListener('click', async () => {
   const id = editing; if (!id) return;
   try { await closeEditor(); await invoke(window.coze.deleteAccount(id)); } catch { /* invoke displays the error. */ }
 });
+$('reload-all').addEventListener('contextmenu', event => { event.preventDefault(); invoke(window.coze.refreshMenu()).catch(() => {}); });
 $('reload-all').addEventListener('click', async () => {
   if (reloadPending) return;
   reloadPending = true;

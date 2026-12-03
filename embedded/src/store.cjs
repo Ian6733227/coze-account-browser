@@ -38,6 +38,7 @@ class Store {
     try { ui = JSON.parse(fs.readFileSync(this.uiFile, 'utf8')) || {}; } catch { /* Old or malformed UI state is optional. */ }
     this.sidebarCollapsed = ui.sidebarCollapsed === true;
     this.theme = knownTheme(ui.theme) ? ui.theme : 'classic';
+    this.refreshMinutes = [0,15,30,60,1440].includes(ui.refreshMinutes) ? ui.refreshMinutes : 0;
     this.platformView = knownPlatform(ui.platformView) ? ui.platformView : 'all';
     if (fs.existsSync(this.file)) {
       try { this.accounts = validate(JSON.parse(fs.readFileSync(this.file, 'utf8'))); }
@@ -83,8 +84,13 @@ class Store {
     this.writeUI(this.sidebarCollapsed, this.resume, this.sidebarOrder, this.platformView, theme);
     this.theme = theme;
   }
-  writeUI(sidebarCollapsed, resume, sidebarOrder = this.sidebarOrder, platformView = this.platformView, theme = this.theme) {
-    atomicWrite(this.uiFile, JSON.stringify({ sidebarCollapsed, resume, sidebarOrder, platformView, theme }) + '\n');
+  setRefreshMinutes(minutes) {
+    if (![0,15,30,60,1440].includes(minutes)) throw new Error('刷新间隔无效。');
+    this.writeUI(this.sidebarCollapsed, this.resume, this.sidebarOrder, this.platformView, this.theme, minutes);
+    this.refreshMinutes = minutes;
+  }
+  writeUI(sidebarCollapsed, resume, sidebarOrder = this.sidebarOrder, platformView = this.platformView, theme = this.theme, refreshMinutes = this.refreshMinutes) {
+    atomicWrite(this.uiFile, JSON.stringify({ sidebarCollapsed, resume, sidebarOrder, platformView, theme, refreshMinutes }) + '\n');
   }
   orderedAccounts() {
     const accounts = new Map(this.accounts.map(account => [account.id, account]));

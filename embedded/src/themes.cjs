@@ -5,6 +5,26 @@ const themes = Object.freeze({
     label: '经典浅色', scheme: 'light',
     colors: {surface:'#ffffff', sidebar:'#f7f7f5', hover:'#efefec', selected:'#e9e9e6', border:'#d9d9d4', primary:'#292622', text:'#171717', muted:'#62625e', error:'#a53842', 'on-primary':'#ffffff'}
   },
+  coze: {
+    label: '扣子紫', scheme: 'light',
+    colors: {surface:'#fdfbff',sidebar:'#f3efff',hover:'#e9e1ff',selected:'#ddd0ff',border:'#cbb9ed',primary:'#6344d6',text:'#2a2045',muted:'#5e4b80',error:'#a33250','on-primary':'#ffffff'}
+  },
+  doubao: {
+    label: '豆包简白', scheme: 'light',
+    colors: {surface:'#ffffff',sidebar:'#f5f5f5',hover:'#eaeaea',selected:'#dfdfdf',border:'#cdcdcd',primary:'#242424',text:'#181818',muted:'#595959',error:'#a02f39','on-primary':'#ffffff'}
+  },
+  workbuddy: {
+    label: 'WorkBuddy 青绿', scheme: 'light',
+    colors: {surface:'#fafffd',sidebar:'#eaf7f2',hover:'#d8eee5',selected:'#c2e6d8',border:'#abd6c7',primary:'#087d64',text:'#153a2f',muted:'#416658',error:'#a02f39','on-primary':'#ffffff'}
+  },
+  aily: {
+    label: 'Aily 蓝', scheme: 'light',
+    colors: {surface:'#fbfdff',sidebar:'#eef4ff',hover:'#dee9ff',selected:'#ccddfb',border:'#b3caeb',primary:'#2466c4',text:'#183052',muted:'#496180',error:'#a73043','on-primary':'#ffffff'}
+  },
+  qwenwork: {
+    label: '千问清绿', scheme: 'light',
+    colors: {surface:'#fcfffd',sidebar:'#eff8f0',hover:'#dff0e2',selected:'#cee7d4',border:'#b4d4bd',primary:'#277440',text:'#1d3825',muted:'#4d6654',error:'#a02f39','on-primary':'#ffffff'}
+  },
   paper: {
     label: '暖纸', scheme: 'light',
     colors: {surface:'#fffcf7', sidebar:'#f4ede1', hover:'#eee4d4', selected:'#e7d8c1', border:'#d7c7b0', primary:'#76542d', text:'#332a20', muted:'#685844', error:'#a02f39', 'on-primary':'#ffffff'}

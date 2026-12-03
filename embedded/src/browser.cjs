@@ -20,6 +20,7 @@ class AccountBrowser {
       }
     }, 30000);
     this.profileTimer.unref();
+    this.configureRefresh();
     win.on('resize', () => this.layout());
   }
   entry(id) {
@@ -239,6 +240,19 @@ class AccountBrowser {
     this.display(); this.onUpdate(true);
     return result;
   }
+  configureRefresh() {
+    clearInterval(this.refreshTimer);
+    if (this.store.refreshMinutes) {
+      this.refreshTimer = setInterval(() => {
+        if (!this.overlay && !this.disposing) this.reloadAll();
+      }, this.store.refreshMinutes * 60000);
+      this.refreshTimer.unref();
+    }
+  }
+  setRefreshMinutes(minutes) {
+    this.store.setRefreshMinutes(minutes);
+    this.configureRefresh(); this.onUpdate(true);
+  }
   activeTab() { const entry = this.entries.get(this.selected); return entry?.tabs.find(t => t.id === entry.active); }
   detach() {
     if (this.attached && !this.win.isDestroyed()) this.attached.setVisible(false);
@@ -356,7 +370,7 @@ class AccountBrowser {
     this.display(); this.onUpdate(true);
   }
   state() {
-    return { selected: this.selected, theme: this.store.theme, themes, sidebarCollapsed: this.store.sidebarCollapsed, sidebarOrder: this.store.sidebarOrder, platformView: this.store.platformView, platforms, accounts: this.store.accounts.map(a => {
+    return { selected: this.selected, refreshMinutes:this.store.refreshMinutes, theme: this.store.theme, themes, sidebarCollapsed: this.store.sidebarCollapsed, sidebarOrder: this.store.sidebarOrder, platformView: this.store.platformView, platforms, accounts: this.store.accounts.map(a => {
       const entry = this.entries.get(a.id), tabs = entry?.tabs || [];
       const syncedAvatar = isDefaultAvatar(a.profile.avatar) ? '' : a.profile.avatar;
       return { ...a, syncedAvatar, platform: a.platform || 'coze', displayName: a.useProfileName && a.profile.name ? a.profile.name : a.name,
@@ -370,7 +384,7 @@ class AccountBrowser {
   }
   async dispose() {
     this.rememberSelection(); this.disposing = true;
-    clearInterval(this.profileTimer);
+    clearInterval(this.profileTimer); clearInterval(this.refreshTimer);
     this.onUpdate = () => {}; this.detach();
     const results = await Promise.allSettled([...this.entries.values()].map(async entry => {
       if (entry.clearing) await deadline(entry.clearing, this.clearTimeout, 'CLEAR_TIMEOUT', '登录资料清除尚未确认。');

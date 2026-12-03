@@ -14,6 +14,7 @@ async function until(fn, label) {
 async function ready(wc) { await until(() => !wc.isLoading() && wc.getURL().startsWith('http:'), 'local page load'); }
 async function probe(wc) { return wc.executeJavaScript('({cookie:document.cookie,stored:localStorage.getItem("identity"),node:typeof require,bridge:typeof window.coze})'); }
 exports.run = async ctx => {
+  if (process.argv.includes('--update-acceptance')) return require('./update-acceptance-test.cjs').run(ctx);
   if (process.argv.includes('--theme-acceptance')) return require('./theme-acceptance-test.cjs').run(ctx);
   if (process.argv.includes('--refresh-acceptance')) return require('./refresh-acceptance-test.cjs').run(ctx);
   if (process.argv.includes('--platform-acceptance')) return require('./platform-acceptance-test.cjs').run(ctx);

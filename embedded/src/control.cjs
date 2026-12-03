@@ -43,31 +43,31 @@ function resolveAccount(store, selector, fallback) {
   if (account.archived) fail('ACCOUNT_ARCHIVED','该账号已停用，请先在界面中恢复。');
   return account;
 }
-function snapshot(browser,store,version) {
+function snapshot(browser,store,version,updater) {
   const state = browser.state();
   const current = store.accounts.find(account => account.id === browser.selected);
-  return { protocolVersion:1,version,selected:state.selected,sidebarCollapsed:state.sidebarCollapsed,
+  return { protocolVersion:1,version,updater:updater?.snapshot(),selected:state.selected,sidebarCollapsed:state.sidebarCollapsed,
     accounts:state.accounts.map((a,index) => ({number:index+1,id:a.id,platform:a.platform || 'coze',name:a.displayName,archived:a.archived,selected:a.id===state.selected,running:a.running,paused:a.paused === true,loading:a.loading,crashed:a.crashed,error:a.pageError || null})),
     pages:[...(browser.entries.get(browser.selected)?.tabs || [])].map(tab => {
       let location = null; try { const url = new URL(accountPageURL(tab.view.webContents.getURL(), current?.platform)); location = url.origin+url.pathname; } catch {}
       return {id:tab.id,primary:tab.primary,active:tab.id===browser.entries.get(browser.selected)?.active,location,loading:tab.view.webContents.isLoading(),crashed:tab.crashed,error:tab.error || null};
     }) };
 }
-function dispatcher({browser,store,win,version,isBusy = () => false}) {
+function dispatcher({browser,store,win,version,updater,isBusy = () => false}) {
   return request => {
     if (!request || request.v !== 1 || typeof request.requestId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(request.requestId)) fail('INVALID_REQUEST','请求协议不正确。');
     if (!COMMANDS.has(request.command)) fail('UNSUPPORTED_COMMAND','不支持该控制命令。');
     const fields = {status:[],accounts:[],switch:['account'],open:['account','url'],'open-all':[],sidebar:['collapsed']}[request.command];
     if (Object.keys(request).some(key => !['v','requestId','command',...fields].includes(key))) fail('INVALID_REQUEST','请求包含不支持的参数。');
     if (!['status','accounts'].includes(request.command) && (isBusy() || browser.overlay)) fail('UI_BUSY','请先保存或取消正在打开的编辑/确认窗口。');
-    if (request.command === 'accounts') return {protocolVersion:1,accounts:snapshot(browser,store,version).accounts};
+    if (request.command === 'accounts') return {protocolVersion:1,accounts:snapshot(browser,store,version,updater).accounts};
     if (request.command === 'switch') browser.select(resolveAccount(store,request.account).id);
     if (request.command === 'open') {
       const account = resolveAccount(store,request.account,browser.selected);
       const url = accountPageURL(request.url, account.platform);
       const result = browser.openPage(account.id,url);
       if (win.isMinimized()) win.restore(); win.show(); win.focus();
-      return {effect:result.created ? 'navigation_started' : 'existing_page_selected',accountId:account.id,pageId:result.tab.id,state:snapshot(browser,store,version)};
+      return {effect:result.created ? 'navigation_started' : 'existing_page_selected',accountId:account.id,pageId:result.tab.id,state:snapshot(browser,store,version,updater)};
     }
     if (request.command === 'open-all') browser.openAll();
     if (request.command === 'sidebar') {
@@ -75,7 +75,7 @@ function dispatcher({browser,store,win,version,isBusy = () => false}) {
       browser.setSidebarCollapsed(request.collapsed);
     }
     if (['switch','open-all'].includes(request.command)) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
-    return snapshot(browser,store,version);
+    return snapshot(browser,store,version,updater);
   };
 }
 async function startControl(options) { return createServer(options.store.root,dispatcher(options)); }

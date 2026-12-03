@@ -3,8 +3,9 @@ const { WebContentsView, session } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { trustedPage, profileScript, fetchAvatar, isDefaultAvatar } = require('./identity.cjs');
 const { platforms, matchesPlatform } = require('./platforms.cjs');
+const { themes } = require('./themes.cjs');
 const { deadline, flushEntry, closeTabs } = require('./closing.cjs');
-const LEFT = 232, COMPACT_LEFT = 76, TOP = 43, FOOT = 26;
+const LEFT = 232, COMPACT_LEFT = 76, TOP = 43, FOOT = 0;
 const safeURL = value => { try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; } };
 class AccountBrowser {
   constructor(win, store, home = 'https://www.coze.cn/') {
@@ -19,6 +20,7 @@ class AccountBrowser {
       }
     }, 30000);
     this.profileTimer.unref();
+    this.configureRefresh();
     win.on('resize', () => this.layout());
   }
   entry(id) {
@@ -215,6 +217,42 @@ class AccountBrowser {
     this.rememberSelection();
     this.display(); this.onUpdate();
   }
+  reloadAll() {
+    this.assertAvailable();
+    if (this.overlay) throw Object.assign(new Error('请先完成当前操作再刷新。'), { code: 'UI_BUSY' });
+    const result = { refreshed: 0, skipped: 0, failed: 0 };
+    for (const entry of this.entries.values()) {
+      for (const tab of entry.tabs) {
+        const wc = tab.view.webContents;
+        if (this.accountBusy(entry.id) || wc.isDestroyed() || wc.isLoading()) {
+          result.skipped++;
+          continue;
+        }
+        try {
+          tab.crashed = false;
+          wc.reload();
+          result.refreshed++;
+        } catch {
+          result.failed++;
+        }
+      }
+    }
+    this.display(); this.onUpdate(true);
+    return result;
+  }
+  configureRefresh() {
+    clearInterval(this.refreshTimer);
+    if (this.store.refreshMinutes) {
+      this.refreshTimer = setInterval(() => {
+        if (!this.overlay && !this.disposing) this.reloadAll();
+      }, this.store.refreshMinutes * 60000);
+      this.refreshTimer.unref();
+    }
+  }
+  setRefreshMinutes(minutes) {
+    this.store.setRefreshMinutes(minutes);
+    this.configureRefresh(); this.onUpdate(true);
+  }
   activeTab() { const entry = this.entries.get(this.selected); return entry?.tabs.find(t => t.id === entry.active); }
   detach() {
     if (this.attached && !this.win.isDestroyed()) this.attached.setVisible(false);
@@ -332,7 +370,7 @@ class AccountBrowser {
     this.display(); this.onUpdate(true);
   }
   state() {
-    return { selected: this.selected, sidebarCollapsed: this.store.sidebarCollapsed, sidebarOrder: this.store.sidebarOrder, platformView: this.store.platformView, platforms, accounts: this.store.accounts.map(a => {
+    return { selected: this.selected, refreshMinutes:this.store.refreshMinutes, theme: this.store.theme, themes, sidebarCollapsed: this.store.sidebarCollapsed, sidebarOrder: this.store.sidebarOrder, platformView: this.store.platformView, platforms, accounts: this.store.accounts.map(a => {
       const entry = this.entries.get(a.id), tabs = entry?.tabs || [];
       const syncedAvatar = isDefaultAvatar(a.profile.avatar) ? '' : a.profile.avatar;
       return { ...a, syncedAvatar, platform: a.platform || 'coze', displayName: a.useProfileName && a.profile.name ? a.profile.name : a.name,
@@ -346,7 +384,7 @@ class AccountBrowser {
   }
   async dispose() {
     this.rememberSelection(); this.disposing = true;
-    clearInterval(this.profileTimer);
+    clearInterval(this.profileTimer); clearInterval(this.refreshTimer);
     this.onUpdate = () => {}; this.detach();
     const results = await Promise.allSettled([...this.entries.values()].map(async entry => {
       if (entry.clearing) await deadline(entry.clearing, this.clearTimeout, 'CLEAR_TIMEOUT', '登录资料清除尚未确认。');

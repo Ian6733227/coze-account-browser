@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('coze', Object.freeze({
   state: () => ipcRenderer.invoke('coze:state'),
   platformMenu: () => ipcRenderer.invoke('coze:platform-menu'),
+  themeMenu: () => ipcRenderer.invoke('coze:theme-menu'),
+  updateMenu: () => ipcRenderer.invoke('coze:update-menu'),
   sidebar: collapsed => ipcRenderer.invoke('coze:sidebar', collapsed),
   accountMenu: (id, x, y, showArchived) => ipcRenderer.invoke('coze:account-menu', { id, x, y, showArchived }),
   select: id => ipcRenderer.invoke('coze:select', id),
@@ -15,6 +17,8 @@ contextBridge.exposeInMainWorld('coze', Object.freeze({
   clearAccountData: id => ipcRenderer.invoke('coze:clear-account-data', id),
   deleteAccount: id => ipcRenderer.invoke('coze:delete-account', id),
   navigation: action => ipcRenderer.invoke('coze:navigation', action),
+  refreshMenu: () => ipcRenderer.invoke('coze:refresh-menu'),
+  reloadAll: () => ipcRenderer.invoke('coze:reload-all'),
   tab: id => ipcRenderer.invoke('coze:tab', id),
   closeTab: () => ipcRenderer.invoke('coze:close-tab'),
   openToolLink: key => ipcRenderer.invoke('coze:tool-link', key),

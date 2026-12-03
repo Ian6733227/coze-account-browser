@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, Menu, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, dialog, shell, nativeTheme } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -14,6 +14,8 @@ const { checkedVersion } = require('./compatibility.cjs');
 const { request } = require('./control-transport.cjs');
 const { platforms } = require('./platforms.cjs');
 const { deadline } = require('./closing.cjs');
+const { themes } = require('./themes.cjs');
+const {Updater} = require('./updater.cjs');
 const TOOL_LINKS = Object.freeze({
   remoteDisplay: 'https://soft.jiunai.tech/mac-remote-display/',
   displayControl: 'https://soft.jiunai.tech/mac-display-control/',
@@ -37,7 +39,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 else {
-  let win, browser, control, quitting = false, quitInProgress = false;
+  let win, browser, control, updater, quitting = false, quitInProgress = false;
   function showWindow() {
     if (!win || win.isDestroyed() || quitInProgress) return;
     if (win.isMinimized()) win.restore();
@@ -54,8 +56,10 @@ else {
       iconPath: path.join(__dirname, '../assets/zhijinhua-app.png'),
       copyright: '智进化 · 多账号工作台' });
     const store = new Store(root, testing || rootIndex >= 0 ? null : path.join(app.getPath('appData'), 'CozeAccounts', 'accounts.json'));
+    nativeTheme.themeSource = themes[store.theme].scheme;
     win = new BrowserWindow({ width: 1280, height: 840, minWidth: 960, minHeight: 650,
-      title: '智进化 AI 工作台', titleBarStyle: 'hiddenInset', backgroundColor: '#f6f7fb',
+      show: !(testing && process.argv.includes('--hidden-test')),
+      title: '智进化 AI 工作台', titleBarStyle: 'hiddenInset', backgroundColor: themes[store.theme].colors.surface,
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.on('close', event => {
       if (quitting) return;
@@ -69,23 +73,79 @@ else {
     const shellURL = pathToFileURL(path.join(__dirname, '../ui/index.html')).href;
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', event => event.preventDefault());
-    const notify = coalesceUpdates(() => { if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('coze:update', browser.state()); });
+    const readState = () => ({...browser.state(), updater:updater?.snapshot()});
+    const notify = coalesceUpdates(() => { if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('coze:update', readState()); });
+    updater = new Updater({root, version:app.getVersion(), appPath:path.resolve(path.dirname(process.execPath), '../..'),
+      publicKey:fs.readFileSync(path.join(__dirname, 'update-public-key.pem')), onChange:() => notify.flush(),
+      ...(testing ? {fetch:async () => { throw new Error('Offline test'); }} : {})});
     browser.onUpdate = immediate => immediate === true ? notify.flush() : notify();
     win.on('closed', () => notify.cancel());
     const handle = (name, fn) => ipcMain.handle(`coze:${name}`, async (event, payload) => {
       if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== shellURL) throw new Error('不允许访问。');
       try {
         if (quitInProgress) throw new Error('浏览器正在退出。');
-        if (browser.overlay && ['platform-menu','account-menu','select','sidebar','archive','pause','clear-account-data','delete-account','navigation','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
+        if (browser.overlay && ['platform-menu','theme-menu','update-menu','account-menu','select','sidebar','archive','pause','clear-account-data','delete-account','navigation','reload-all','refresh-menu','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
         return { ok: true, value: await fn(payload) };
       } catch (err) { notify.flush(); return { ok: false, error: err.message || '操作未完成。' }; }
     });
-    handle('state', () => browser.state());
+    handle('state', readState);
+    handle('update-menu', () => {
+      async function check() {
+        try { const state = await updater.check(); if (state.phase === 'available') await updater.download(); }
+        catch (error) { dialog.showErrorBox('更新未完成', error.message); }
+      }
+      async function install() {
+        if (browser.overlay || quitInProgress) return;
+        browser.setOverlay(true);
+        try {
+          const answer = await dialog.showMessageBox(win, {type:'info', message:'重启并更新到 ' + updater.state.version + '？',
+            detail:'请先保存网页中的编辑。应用会正常保存登录资料、退出并重新打开，旧版应用保留作回退。',
+            buttons:['稍后','重启更新'], defaultId:0, cancelId:0});
+          if (answer.response !== 1) return;
+          if (quitInProgress) return;
+          await updater.launchInstaller();
+          app.quit();
+        } catch (error) { dialog.showErrorBox('更新未完成', error.message); }
+        finally { if (!quitInProgress) browser.setOverlay(false); }
+      }
+      const ready = updater.state.phase === 'ready';
+      Menu.buildFromTemplate([
+        {label:'当前版本 ' + app.getVersion(), enabled:false},
+        {label:ready ? updater.state.message : '检查并下载更新', click:ready ? install : check,
+          enabled:!['checking','downloading'].includes(updater.state.phase)},
+        {type:'separator'},
+        {label:'自动检查并下载', type:'checkbox', checked:updater.automatic, click:item => {
+          try { updater.preferences(updater.source,item.checked); if (!testing && app.isPackaged) updater.start(); }
+          catch (error) { dialog.showErrorBox('设置保存失败', error.message); }
+        }},
+        {label:'更新来源', submenu:[['auto','自动选择（官网优先）'],['server','官网'],['github','GitHub']].map(([id,label]) => ({
+          label,type:'radio',checked:updater.source === id,click:() => {
+            try { updater.preferences(id,updater.automatic); }
+            catch (error) { dialog.showErrorBox('设置保存失败', error.message); }
+          }
+        }))}
+      ]).popup({window:win});
+    });
     handle('tool-link', key => {
       if (typeof key !== 'string' || !Object.hasOwn(TOOL_LINKS, key)) throw new Error('工具链接不可用。');
       return shell.openExternal(TOOL_LINKS[key]);
     });
     handle('sidebar', value => browser.setSidebarCollapsed(value));
+    handle('theme-menu', () => {
+      const menu = Menu.buildFromTemplate(Object.entries(themes).map(([id, theme]) => ({
+        label: theme.label, type: 'radio', checked: store.theme === id,
+        click: () => {
+          if (browser.overlay || quitInProgress) return;
+          try {
+            store.setTheme(id);
+            nativeTheme.themeSource = theme.scheme;
+            win.setBackgroundColor(theme.colors.surface);
+            browser.onUpdate(true);
+          } catch (error) { dialog.showErrorBox('主题保存失败', error.message); }
+        }
+      })));
+      menu.popup({window: win});
+    });
     handle('select', id => { store.get(id); browser.select(id); return browser.state(); });
     handle('platform-menu', () => {
       const options = [['all', '全部平台'], ...Object.entries(platforms).map(([id, platform]) => [id, platform.label])];
@@ -177,6 +237,13 @@ else {
       browser.onUpdate(true);
     });
     handle('navigation', action => { if (!['back','forward','reload','home','zoom-in','zoom-out','zoom-reset'].includes(action)) throw new Error('无效操作。'); browser.navigate(action); });
+    handle('reload-all', () => browser.reloadAll());
+    handle('refresh-menu', () => Menu.buildFromTemplate([0,15,30,60,1440].map(minutes => ({
+      label:minutes === 0 ? '关闭定时刷新' : minutes === 1440 ? '每 24 小时刷新' : '每 ' + minutes + ' 分钟刷新',
+      type:'radio',checked:store.refreshMinutes === minutes,click:() => {
+        if (!browser.overlay && !quitInProgress) browser.setRefreshMinutes(minutes);
+      }
+    }))).popup({window:win}));
     handle('tab', id => browser.switchTab(id));
     handle('close-tab', () => browser.closeTab());
     handle('overlay', value => { if (typeof value !== 'boolean') throw new Error('无效操作。'); browser.setOverlay(value); });
@@ -195,26 +262,34 @@ else {
     ]));
     await win.loadURL(shellURL);
     if (!testing) browser.openStartupAccounts();
-    if (!process.argv.includes('--no-control')) control = await startControl({browser,store,win,version:app.getVersion(),isBusy:() => quitInProgress});
-    if (testing) {
-      try { await require(process.argv.includes('--background-check') ? '../test/background-test.cjs' : '../test/browser-test.cjs').run({ app, win, browser, store, root }); await control?.close(); await browser.dispose(); app.exit(0); }
-      catch (err) { console.error('BROWSER_TEST_FAILED', err?.stack || String(err)); await control?.close(); await browser.dispose(); app.exit(1); }
-    } else {
-      app.on('before-quit', event => {
-        if (quitting) return;
-        event.preventDefault(); if (quitInProgress) return; quitInProgress = true;
-        (async () => {
-          // Ordinary quit flushes sessions and closes pages without an extra confirmation.
-          let failed = false;
-          try { await deadline(control?.close(), 2000, 'CONTROL_TIMEOUT', '控制通道关闭未确认。'); } catch { failed = true; }
-          try { await browser.dispose(); } catch { failed = true; }
-          if (failed) {
-            try { fs.writeFileSync(warningFile, JSON.stringify({ saved: 'unconfirmed', at: Date.now() }) + '\n', { mode: 0o600 }); } catch { /* Exit must remain bounded even if the warning cannot be saved. */ }
-            console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); return;
-          }
-          fs.rmSync(warningFile, { force: true }); quitting = true; app.quit();
-        })().catch(() => { console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); });
-      });
+    if (!testing && updater.lastResult?.phase === 'failed' && !updater.lastResult.notified) {
+      dialog.showErrorBox('上次更新未完成',updater.lastResult.message + '\n旧应用保留在：' + updater.lastResult.backup);
+      updater.lastResult.notified=true;
+      fs.writeFileSync(updater.resultFile,JSON.stringify(updater.lastResult),{mode:0o600});
     }
+    if (!process.argv.includes('--no-control')) control = await startControl({browser,store,win,updater,version:app.getVersion(),isBusy:() => quitInProgress});
+    if (!testing && app.isPackaged) updater.start();
+    app.on('before-quit', event => {
+      if (quitting) return;
+      event.preventDefault(); if (quitInProgress) return; quitInProgress = true;
+      (async () => {
+        // Ordinary quit flushes sessions and closes pages without an extra confirmation.
+        let failed = false;
+        try { await deadline(control?.close(), 2000, 'CONTROL_TIMEOUT', '控制通道关闭未确认。'); } catch { failed = true; }
+        try { await browser.dispose(); } catch { failed = true; }
+        if (failed) {
+          try { fs.writeFileSync(warningFile, JSON.stringify({ saved: 'unconfirmed', at: Date.now() }) + '\n', { mode: 0o600 }); } catch { /* Exit must remain bounded even if the warning cannot be saved. */ }
+          console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); return;
+        }
+        updater.stop();
+        updater.confirmShutdown();
+        fs.rmSync(warningFile, { force: true }); quitting = true; app.quit();
+      })().catch(() => { console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); });
+    });
+    if (testing) {
+      try { await require(process.argv.includes('--background-check') ? '../test/background-test.cjs' : '../test/browser-test.cjs').run({ app, win, browser, store, updater, root }); if(process.argv.includes('--update-e2e-install')) app.quit(); else {await control?.close(); await browser.dispose(); app.exit(0);} }
+      catch (err) { console.error('BROWSER_TEST_FAILED', err?.stack || String(err)); await control?.close(); await browser.dispose(); app.exit(1); }
+    }
+
   }).catch(err => { dialog.showErrorBox('启动失败', err.message); app.exit(1); });
 }

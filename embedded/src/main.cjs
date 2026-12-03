@@ -269,23 +269,23 @@ else {
     }
     if (!process.argv.includes('--no-control')) control = await startControl({browser,store,win,updater,version:app.getVersion(),isBusy:() => quitInProgress});
     if (!testing && app.isPackaged) updater.start();
-      app.on('before-quit', event => {
-        if (quitting) return;
-        event.preventDefault(); if (quitInProgress) return; quitInProgress = true;
-        (async () => {
-          // Ordinary quit flushes sessions and closes pages without an extra confirmation.
-          let failed = false;
-          try { await deadline(control?.close(), 2000, 'CONTROL_TIMEOUT', '控制通道关闭未确认。'); } catch { failed = true; }
-          try { await browser.dispose(); } catch { failed = true; }
-          if (failed) {
-            try { fs.writeFileSync(warningFile, JSON.stringify({ saved: 'unconfirmed', at: Date.now() }) + '\n', { mode: 0o600 }); } catch { /* Exit must remain bounded even if the warning cannot be saved. */ }
-            console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); return;
-          }
-          updater.stop();
-          updater.confirmShutdown();
-          fs.rmSync(warningFile, { force: true }); quitting = true; app.quit();
-        })().catch(() => { console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); });
-      });
+    app.on('before-quit', event => {
+      if (quitting) return;
+      event.preventDefault(); if (quitInProgress) return; quitInProgress = true;
+      (async () => {
+        // Ordinary quit flushes sessions and closes pages without an extra confirmation.
+        let failed = false;
+        try { await deadline(control?.close(), 2000, 'CONTROL_TIMEOUT', '控制通道关闭未确认。'); } catch { failed = true; }
+        try { await browser.dispose(); } catch { failed = true; }
+        if (failed) {
+          try { fs.writeFileSync(warningFile, JSON.stringify({ saved: 'unconfirmed', at: Date.now() }) + '\n', { mode: 0o600 }); } catch { /* Exit must remain bounded even if the warning cannot be saved. */ }
+          console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); return;
+        }
+        updater.stop();
+        updater.confirmShutdown();
+        fs.rmSync(warningFile, { force: true }); quitting = true; app.quit();
+      })().catch(() => { console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); });
+    });
     if (testing) {
       try { await require(process.argv.includes('--background-check') ? '../test/background-test.cjs' : '../test/browser-test.cjs').run({ app, win, browser, store, updater, root }); if(process.argv.includes('--update-e2e-install')) app.quit(); else {await control?.close(); await browser.dispose(); app.exit(0);} }
       catch (err) { console.error('BROWSER_TEST_FAILED', err?.stack || String(err)); await control?.close(); await browser.dispose(); app.exit(1); }

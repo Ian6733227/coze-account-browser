@@ -70,7 +70,7 @@ exports.run = async ({win, browser, store, root}) => {
       browser.setSidebarCollapsed(false);
       await until(() => shell('!document.body.classList.contains("sidebar-collapsed")'), 'expanded preview');
       await shell('document.querySelector("#edit").click(); null');
-      assert.equal(await shell('document.querySelector("#editor").open'), true);
+      await until(() => shell('document.querySelector("#editor").open'), 'editor opened');
       await shell('document.querySelector("#cancel").click(); null');
       await until(() => !browser.overlay, 'editor closed');
       await shell('document.querySelector("#help").click(); null');

@@ -210,7 +210,8 @@ dialog input::placeholder, dialog textarea::placeholder { color: var(--muted); }
 .sidebar-collapsed .account-number { left: 34px; top: 35px; }
 .sidebar-collapsed .sidebar-footer { flex-direction:column; gap:4px; padding:8px 6px; }
 .sidebar-collapsed .sidebar-footer > button { flex:none; width:100%; gap:4px; padding:3px 4px; }
-.sidebar-collapsed #more { height:28px; }
+.sidebar-collapsed #reload-all { flex:none; height:32px; }
+.sidebar-collapsed #more { flex:none; height:28px; }
 .sidebar-collapsed .refresh-label-wide { display:none; }
 .sidebar-collapsed .refresh-label-short { display:inline; }
 .sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }

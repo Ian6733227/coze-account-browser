@@ -12,7 +12,7 @@ exports.run=async({win,browser,store,root})=>{
     browser.startupWarning='账号信息暂未确认，当前头像与昵称可能是缓存；请登录后重新同步。'.repeat(10);browser.onUpdate(true);
     await until(()=>shell(`document.body.classList.contains('sidebar-collapsed')===${compact} && !document.querySelector('#more-notice').hidden`));
     const m=await shell(`(()=>{const f=document.querySelector('.sidebar-footer'),n=document.querySelector('#accounts');return {height:f.getBoundingClientRect().height,navHeight:n.getBoundingClientRect().height,buttons:[...f.querySelectorAll('button')].map(x=>({id:x.id,text:x.innerText,width:x.getBoundingClientRect().width,height:x.getBoundingClientRect().height})),inlineMessage:f.contains(document.querySelector('#message'))};})()`);
-    assert.ok(m.height<=(compact?88:60),JSON.stringify(m));assert.equal(m.buttons.length,2);assert.equal(m.inlineMessage,false);assert.ok(m.navHeight>=400,JSON.stringify(m));for(const b of m.buttons)assert.ok(b.width>=28&&b.height>=28);
+    assert.ok(m.height<=(compact?88:60),JSON.stringify(m));assert.equal(m.buttons.length,2);assert.equal(m.inlineMessage,false);assert.ok(m.navHeight>=400,JSON.stringify(m));for(const b of m.buttons)assert.ok(b.width>=28&&b.height>=28,JSON.stringify({compact,...m}));
     metrics.push({windowHeight:height,compact,...m});
     await toolbar.open(win,'查看提示…');await until(()=>shell('document.querySelector("#notice-dialog").open'));
     assert.equal(browser.overlay,true);assert.match(await shell('document.querySelector("#message").textContent'),/当前头像/);

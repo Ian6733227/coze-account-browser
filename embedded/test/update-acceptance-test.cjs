@@ -6,6 +6,7 @@ const {Store} = require('../src/store.cjs');
 exports.run = async ({win,browser,store,updater,root}) => {
   const shell = code => win.webContents.executeJavaScript(code);
   const until = async predicate => { for(let n=0;n<200;n++){if(await predicate())return;await new Promise(r=>setTimeout(r,25));}throw new Error('UI update timed out'); };
+  updater.preferences('auto',true);
   const bytes=fs.readFileSync(store.file), original=Menu.prototype.popup;
   let action;
   Menu.prototype.popup=function(){action(this);};

@@ -31,7 +31,7 @@ function fixture() {
   const accounts=Array.from({length:5},(_,i)=>({id:`a${i+1}`,name:`账号${i+1}`,displayName:`账号${i+1}`,displayAvatar:i===0?'data:image/png;base64,one':'',profile:{name:`昵称${i+1}`,avatar:'data:image/png;base64,synced'},customAvatar:'data:image/png;base64,custom',avatarMode:'sync',useProfileName:true,running:true}));
   const state={selected:'a1',accounts,tabs:[]},calls=[];let render;
   const ok=value=>Promise.resolve({ok:true,value});
-  const coze={onState:fn=>{render=fn;},onHelp(){},state:()=>new Promise(()=>{}),select:id=>{calls.push(['select',id]);return ok();},tab:id=>{calls.push(['tab',id]);return ok();},closeTab:()=>ok(),overlay:()=>ok(),chooseAvatar:()=>ok('data:image/png;base64,new'),edit:(...args)=>{calls.push(['edit',...args]);return ok();}};
+  const coze={onState:fn=>{render=fn;},onHelp(){},onToolbarAction(fn){this.toolbar=fn;},state:()=>new Promise(()=>{}),select:id=>{calls.push(['select',id]);return ok();},tab:id=>{calls.push(['tab',id]);return ok();},closeTab:()=>ok(),overlay:()=>ok(),chooseAvatar:()=>ok('data:image/png;base64,new'),edit:(...args)=>{calls.push(['edit',...args]);return ok();}};
   for(const name of ['sidebar','archive','pause','syncProfile','add'])coze[name]=()=>ok();
   const context=vm.createContext({document,window:{coze}});
   vm.runInContext(fs.readFileSync(process.env.COZE_UI_SOURCE||path.join(__dirname,'../ui/app.js'),'utf8'),context);
@@ -46,12 +46,12 @@ test('100 unchanged UI updates retain account and image nodes, focus and scroll'
   assert.equal(document.activeElement,rows[2]);assert.equal(parent.scrollTop,91);
 });
 test('changing one avatar, filtering archives and clicking a retained row keep fixed identity', () => {
-  const {state,render,ids,calls}=fixture(),parent=ids.get('accounts'),first=parent.children[0],third=parent.children[2],avatar=first.children.find(x=>x.className==='avatar'),image=avatar.children[0];
+  const {state,render,ids,calls,context}=fixture(),parent=ids.get('accounts'),first=parent.children[0],third=parent.children[2],avatar=first.children.find(x=>x.className==='avatar'),image=avatar.children[0];
   state.accounts[0].displayAvatar='data:image/png;base64,two';state.accounts[1].archived=true;render(state);
   assert.notEqual(avatar.children[0],image);const updatedImage=avatar.children[0];image.emit('error');assert.equal(avatar.children[0],updatedImage);assert.equal(parent.children[1],third);
   const badge=third.children.find(x=>x.className==='account-number');assert.equal(badge.textContent,'3');
   third.emit('click');assert.deepEqual(calls,[['select','a3']]);
-  ids.get('archived').checked=true;render(state);assert.equal(parent.children[2],third);assert.equal(parent.children[0],first);
+  vm.runInContext("window.coze.toolbar('archived')",context);render(state);assert.equal(parent.children[2],third);assert.equal(parent.children[0],first);
 });
 test('pause state disables only the closing account and its actions; unchanged tabs are retained', () => {
   const {state,render,ids}=fixture();state.tabs=[{id:'tab1',title:'扣子',primary:true,active:true},{id:'tab2',title:'其他页',primary:false,active:false}];render(state);

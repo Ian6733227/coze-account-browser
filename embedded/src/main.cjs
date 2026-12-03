@@ -16,6 +16,7 @@ const { platforms } = require('./platforms.cjs');
 const { deadline } = require('./closing.cjs');
 const { themes } = require('./themes.cjs');
 const {Updater} = require('./updater.cjs');
+const {displayName,internalName} = require('./branding.cjs');
 const TOOL_LINKS = Object.freeze({
   remoteDisplay: 'https://soft.jiunai.tech/mac-remote-display/',
   displayControl: 'https://soft.jiunai.tech/mac-display-control/',
@@ -26,7 +27,7 @@ const testing = process.argv.includes('--self-test');
 const rootIndex = process.argv.indexOf('--data-root');
 const root = rootIndex >= 0 ? path.resolve(process.argv[rootIndex + 1]) : testing ? fs.mkdtempSync(path.join(os.tmpdir(), 'coze-browser-test-')) :
   path.join(app.getPath('appData'), 'CozeAccountsBrowser');
-app.setName('智进化 AI 工作台');
+app.setName(internalName);
 app.setPath('userData', root);
 if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
@@ -52,14 +53,14 @@ else {
     // HTTP User-Agent is a byte header; the Chinese app display name must not
     // leak into it (session.fetch/custom protocol headers reject non-ASCII).
     app.userAgentFallback = app.userAgentFallback.replace(/智进化[ -]*AI[ -]*工作台|扣子账号浏览器/gi, 'CozeAccountsBrowser').replace(/[^\x20-\x7e]/g, '');
-    app.setAboutPanelOptions({ applicationName: '智进化 AI 工作台', applicationVersion: app.getVersion(),
+    app.setAboutPanelOptions({ applicationName: displayName, applicationVersion: app.getVersion(),
       iconPath: path.join(__dirname, '../assets/zhijinhua-app.png'),
       copyright: '智进化 · 多账号工作台' });
     const store = new Store(root, testing || rootIndex >= 0 ? null : path.join(app.getPath('appData'), 'CozeAccounts', 'accounts.json'));
     nativeTheme.themeSource = themes[store.theme].scheme;
     win = new BrowserWindow({ width: 1280, height: 840, minWidth: 960, minHeight: 650,
       show: !(testing && process.argv.includes('--hidden-test')),
-      title: '智进化 AI 工作台', titleBarStyle: 'hiddenInset', backgroundColor: themes[store.theme].colors.surface,
+      title: displayName, titleBarStyle: 'hiddenInset', backgroundColor: themes[store.theme].colors.surface,
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.on('close', event => {
       if (quitting) return;
@@ -84,7 +85,7 @@ else {
       if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== shellURL) throw new Error('不允许访问。');
       try {
         if (quitInProgress) throw new Error('浏览器正在退出。');
-        if (browser.overlay && ['platform-menu','theme-menu','update-menu','account-menu','select','sidebar','archive','pause','clear-account-data','delete-account','navigation','reload-all','refresh-menu','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
+        if (browser.overlay && ['tools-menu','platform-menu','theme-menu','update-menu','account-menu','select','sidebar','archive','pause','clear-account-data','delete-account','navigation','reload-all','refresh-menu','tab','close-tab','sync-profile'].includes(name)) throw new Error('请先完成当前确认，或关闭帮助、保存/取消账号编辑。');
         return { ok: true, value: await fn(payload) };
       } catch (err) { notify.flush(); return { ok: false, error: err.message || '操作未完成。' }; }
     });
@@ -131,20 +132,26 @@ else {
       return shell.openExternal(TOOL_LINKS[key]);
     });
     handle('sidebar', value => browser.setSidebarCollapsed(value));
-    handle('theme-menu', () => {
-      const menu = Menu.buildFromTemplate(Object.entries(themes).map(([id, theme]) => ({
-        label: theme.label, type: 'radio', checked: store.theme === id,
-        click: () => {
-          if (browser.overlay || quitInProgress) return;
-          try {
-            store.setTheme(id);
-            nativeTheme.themeSource = theme.scheme;
-            win.setBackgroundColor(theme.colors.surface);
-            browser.onUpdate(true);
-          } catch (error) { dialog.showErrorBox('主题保存失败', error.message); }
-        }
-      })));
-      menu.popup({window: win});
+    const themeItems = () => Object.entries(themes).map(([id, theme]) => ({
+      label:theme.label,type:'radio',checked:store.theme === id,click:() => {
+        if (browser.overlay || quitInProgress) return;
+        try {store.setTheme(id);nativeTheme.themeSource=theme.scheme;win.setBackgroundColor(theme.colors.surface);browser.onUpdate(true);}
+        catch(error){dialog.showErrorBox('主题保存失败',error.message);}
+      }
+    }));
+    handle('theme-menu', () => Menu.buildFromTemplate(themeItems()).popup({window:win}));
+    handle('tools-menu', options => {
+      if (!options || typeof options.showArchived !== 'boolean' || typeof options.notice !== 'boolean') throw new Error('无效菜单。');
+      const action = name => () => win.webContents.send('coze:toolbar-action',name);
+      const updateLabel = updater.state.phase === 'ready' ? updater.state.message : updater.state.phase === 'error' ? '软件更新…（重试）' : '软件更新…';
+      Menu.buildFromTemplate([
+        ...(options.notice ? [{label:'查看提示…',click:action('notice')},{type:'separator'}] : []),
+        {label:updateLabel,click:action('update')},
+        {label:'主题',submenu:themeItems()},
+        {label:'使用帮助与视频教程',click:action('help')},
+        {type:'separator'},
+        {label:'显示已隐藏账号',type:'checkbox',checked:options.showArchived,click:action('archived')}
+      ]).popup({window:win});
     });
     handle('select', id => { store.get(id); browser.select(id); return browser.state(); });
     handle('platform-menu', () => {
@@ -248,7 +255,7 @@ else {
     handle('close-tab', () => browser.closeTab());
     handle('overlay', value => { if (typeof value !== 'boolean') throw new Error('无效操作。'); browser.setOverlay(value); });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
-      { label: app.name, submenu: [{ role: 'about', label: '关于智进化 AI 工作台' }, { type: 'separator' }, { role: 'hide', label: '隐藏' }, { role: 'quit', label: '退出' }] },
+      { label: displayName, submenu: [{ role: 'about', label: '关于' + displayName }, { type: 'separator' }, { role: 'hide', label: '隐藏' }, { role: 'quit', label: '退出' }] },
       { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
       { label: '网页', submenu: [{ label: '后退', accelerator: 'CmdOrCtrl+[', click: () => browser.navigate('back') },
         { label: '前进', accelerator: 'CmdOrCtrl+]', click: () => browser.navigate('forward') },

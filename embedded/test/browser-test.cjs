@@ -14,6 +14,7 @@ async function until(fn, label) {
 async function ready(wc) { await until(() => !wc.isLoading() && wc.getURL().startsWith('http:'), 'local page load'); }
 async function probe(wc) { return wc.executeJavaScript('({cookie:document.cookie,stored:localStorage.getItem("identity"),node:typeof require,bridge:typeof window.coze})'); }
 exports.run = async ctx => {
+  if (process.argv.includes('--compact-acceptance')) return require('./compact-acceptance-test.cjs').run(ctx);
   if (process.argv.includes('--update-e2e-install') || process.argv.includes('--update-e2e-check')) return require('./update-e2e-test.cjs').run(ctx);
   if (process.argv.includes('--update-acceptance')) return require('./update-acceptance-test.cjs').run(ctx);
   if (process.argv.includes('--theme-acceptance')) return require('./theme-acceptance-test.cjs').run(ctx);
@@ -183,7 +184,7 @@ exports.run = async ctx => {
     console.log('PASS default platform icons, avatar numbers and focus retained');
     // Help lives in the same native window and restores the existing account renderer.
     const helpAccount = browser.selected, helpRenderer = browser.attached.webContents.id;
-    await win.webContents.executeJavaScript(`document.querySelector('#help').click()`);
+    await require('./toolbar-driver.cjs').open(win,'使用帮助与视频教程');
     await until(() => browser.overlay, 'help overlay');
     await until(async () => await win.webContents.executeJavaScript(`document.querySelector('#help-frame').contentDocument?.querySelector('video')?.readyState >= 1`), 'bundled tutorial metadata');
     assert.equal(await win.webContents.executeJavaScript(`document.querySelector('#help-frame').contentDocument.querySelector('video').duration`), 60);

@@ -11,3 +11,5 @@
 本版本未改久耐 GO/portal 的冻结接入，也未实现跨设备更新、Windows/Intel 包、第三方平台自动登录或积分领取。平台登录状态和页面操作由用户实际验收。
 
 升级后若 macOS 要求访问应用的安全存储，请本人核对应用名称并决定授权；拒绝可能令网页无法读取原有登录态。应用本体替换不会删除账号资料。
+
+2.4.15更名为「智进化 AI 聚合工作台」。外显名/CFBundleDisplayName与本机安装名更新，Electron internalName/productName及CFBundleName继续使用既有名称以保留macOS安全存储命名；BundleID和资料根不变。公开ZIP内bundle根名仍为旧名，兼容2.4.14已发布更新器的固定解包路径；新CLI优先找新安装名，并保留两个旧名回退。参照Electron官方Keychain服务命名问题 https://github.com/electron/electron/issues/40430 ，仍须实际跨版本合成会话验收。

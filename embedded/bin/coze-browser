@@ -7,7 +7,7 @@ if [ -z "$coze_browser_app" ] && [ -x "$coze_browser_bin_dir/../../../../Content
 fi
 if [ -z "$coze_browser_app" ]; then
   for directory in "$HOME/Applications" /Applications; do
-    for name in '智进化 AI 工作台.app' '扣子账号浏览器.app'; do
+    for name in '智进化 AI 聚合工作台.app' '智进化 AI 工作台.app' '扣子账号浏览器.app'; do
       candidate="$directory/$name"
       if [ -x "$candidate/Contents/MacOS/CozeAccountBrowser" ]; then
         coze_browser_app="$candidate"
@@ -17,7 +17,7 @@ if [ -z "$coze_browser_app" ]; then
   done
 fi
 if [ -z "$coze_browser_app" ] || [ ! -x "$coze_browser_app/Contents/MacOS/CozeAccountBrowser" ]; then
-  echo '智进化 AI 工作台尚未安装。' >&2
+  echo '智进化 AI 聚合工作台尚未安装。' >&2
   exit 1
 fi
 exec env ELECTRON_RUN_AS_NODE=1 COZE_BROWSER_APP="$coze_browser_app" "$coze_browser_app/Contents/MacOS/CozeAccountBrowser" "$coze_browser_app/Contents/Resources/app/src/cli.cjs" "$@"

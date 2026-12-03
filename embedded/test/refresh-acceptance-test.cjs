@@ -39,7 +39,7 @@ exports.run = async ({win, browser, store}) => {
       return {width:b.width,top:b.top,bottom:b.bottom,height:innerHeight,text:e.innerText,disabled:e.disabled};
     })()`);
     assert.ok(button.width > 20 && button.top >= 0 && button.bottom <= button.height);
-    assert.match(button.text, /全部刷新/);
+    assert.match(button.text, /刷新/);
     assert.equal(button.disabled, false);
     await shell('document.querySelector("#reload-all").click(); null');
     await until(async () => {

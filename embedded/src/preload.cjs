@@ -5,6 +5,12 @@ contextBridge.exposeInMainWorld('coze', Object.freeze({
   platformMenu: () => ipcRenderer.invoke('coze:platform-menu'),
   themeMenu: () => ipcRenderer.invoke('coze:theme-menu'),
   updateMenu: () => ipcRenderer.invoke('coze:update-menu'),
+  toolsMenu: options => ipcRenderer.invoke('coze:tools-menu', options),
+  onToolbarAction: callback => {
+    const listener = (_event, action) => callback(action);
+    ipcRenderer.on('coze:toolbar-action',listener);
+    return () => ipcRenderer.removeListener('coze:toolbar-action',listener);
+  },
   sidebar: collapsed => ipcRenderer.invoke('coze:sidebar', collapsed),
   accountMenu: (id, x, y, showArchived) => ipcRenderer.invoke('coze:account-menu', { id, x, y, showArchived }),
   select: id => ipcRenderer.invoke('coze:select', id),

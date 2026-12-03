@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let state = { accounts: [], tabs: [] }, editing = null, avatarMode = 'sync', customAvatar = '';
-let reloadPending = false, refreshSummary = '';
+let reloadPending = false, refreshSummary = '', currentMessage = '', showArchived = false;
 const accountRows = new Map(), tabRows = new Map(), avatars = new WeakMap();
 function reconcile(parent, children) {
   const keep = new Set(children);
@@ -10,7 +10,7 @@ function reconcile(parent, children) {
 }
 async function invoke(promise) {
   try { const result = await promise; if (!result.ok) throw new Error(result.error); return result.value; }
-  catch (err) { $('message').textContent = err.message; $('message').className = 'sidebar-message error'; throw err; }
+  catch (err) { setMessage(err.message,true); throw err; }
 }
 function applyTheme(root = document.documentElement) {
   const theme = state.themes?.[state.theme];
@@ -63,7 +63,7 @@ function bindAccountRow(button, id) {
     const bounds = button.getBoundingClientRect();
     try {
       await invoke(window.coze.accountMenu(id, event.clientX || bounds.left + 12,
-        event.clientY || bounds.bottom, $('archived').checked));
+        event.clientY || bounds.bottom, showArchived));
     } catch { /* invoke displays the error. */ }
     finally { menuOpen = false; }
   }
@@ -92,15 +92,8 @@ function bindAccountRow(button, id) {
 }
 function render(value) {
   state = value; const current = selected();
-  const update = state.updater;
-  const updateLabels = {checking:'检查中…',downloading:'下载中…',ready:'重启更新',available:'发现新版',error:'更新重试'};
-  $('update-label').textContent = updateLabels[update?.phase] || '更新';
-  $('update').title = update?.message || '检查更新';
   applyTheme();
   applyTheme($('help-frame').contentDocument?.documentElement);
-  const themeName = state.themes?.[state.theme]?.label || '经典浅色';
-  $('theme').title = '切换主题 · ' + themeName;
-  $('theme').setAttribute('aria-label', '切换主题 · ' + themeName);
   document.body.classList.toggle('sidebar-collapsed', state.sidebarCollapsed === true);
   const toggleLabel = state.sidebarCollapsed ? '展开账号侧栏' : '收起账号侧栏';
   $('sidebar-toggle').title = toggleLabel; $('sidebar-toggle').setAttribute('aria-label', toggleLabel);
@@ -127,7 +120,7 @@ function render(value) {
     const index = accountIndexes.get(id);
     if (index === undefined) continue;
     const a = state.accounts[index];
-    if (!matchesView(a) || (a.archived && !$('archived').checked && a.id !== state.selected)) continue;
+    if (!matchesView(a) || (a.archived && !showArchived && a.id !== state.selected)) continue;
     let row = accountRows.get(a.id);
     if (!row) {
       const button = document.createElement('button'), avatar = document.createElement('span'), badge = document.createElement('span');
@@ -158,7 +151,7 @@ function render(value) {
   reconcile($('accounts'), rows);
   if (document.activeElement !== focusedRow && rows.includes(focusedRow)) focusedRow.focus({ preventScroll: true });
   $('accounts').scrollTop = accountScroll;
-  $('name').textContent = current?.displayName || '智进化 AI 工作台';
+  $('name').textContent = current?.displayName || '智进化 AI 聚合工作台';
   $('status').textContent = current ? pageStatus(current, true) : '选择账号开始';
   $('status').classList.toggle('error', Boolean(current?.crashed || current?.pageError));
   $('archive').textContent = current?.archived ? '显示账号入口' : '隐藏账号入口';
@@ -179,8 +172,7 @@ function render(value) {
   $('recover-reload').hidden = $('recover-home').hidden = !recovery;
   const confirmed = current?.identityStatus === 'confirmed';
   $('sync').title = confirmed ? `网页昵称读取于 ${new Date(current.identityCheckedAt).toLocaleString()}；头像不可用时显示默认图标，不代表登录或任务状态` : '头像与昵称可能是上次同步的缓存；登录后可重新同步';
-  $('message').textContent = state.error || refreshSummary;
-  $('message').className = state.error ? 'sidebar-message error' : 'sidebar-message';
+  setMessage(state.error || refreshSummary,Boolean(state.error));
   const multiple = state.tabs.length > 1;
   document.querySelector('header').classList.toggle('multiple-pages', multiple);
   $('tabs').hidden = !multiple;
@@ -252,12 +244,33 @@ async function closeHelp() {
   // Unload the document to stop tutorial audio when returning to an account.
   $('help-frame').removeAttribute('src'); $('help-dialog').close();
   showHelpTools(false);
-  await invoke(window.coze.overlay(false)); $('help').focus();
+  await invoke(window.coze.overlay(false)); $('more').focus();
 }
-$('update').addEventListener('click', () => invoke(window.coze.updateMenu()).catch(() => {}));
-$('theme').addEventListener('click', () => invoke(window.coze.themeMenu()).catch(() => {}));
+function setMessage(text, error = false) {
+  currentMessage = text || '';
+  $('message').textContent = currentMessage;
+  $('message').className = 'notice-message' + (error ? ' error' : '');
+  const update = state.updater;
+  const hasUpdate = ['available','ready','error'].includes(update?.phase);
+  $('more-notice').hidden = !currentMessage && !hasUpdate;
+  $('more-notice').className = error || update?.phase === 'error' ? 'error' : '';
+  $('more').title = '更多：更新、主题、帮助' + (currentMessage ? ' · 有提示' : '') + (hasUpdate ? ' · ' + update.message : '');
+}
+async function openNotice() {
+  if (!currentMessage || $('editor').open || $('help-dialog').open || $('notice-dialog').open) return;
+  await invoke(window.coze.overlay(true)); $('notice-dialog').showModal(); $('notice-close').focus();
+}
+async function closeNotice() { $('notice-dialog').close(); await invoke(window.coze.overlay(false)); $('more').focus(); }
+$('notice-close').addEventListener('click', () => closeNotice().catch(() => {}));
+$('notice-dialog').addEventListener('cancel', event => {event.preventDefault();closeNotice().catch(() => {});});
+$('more').addEventListener('click', () => invoke(window.coze.toolsMenu({showArchived,notice:Boolean(currentMessage)})).catch(() => {}));
+window.coze.onToolbarAction(action => {
+  if (action === 'update') invoke(window.coze.updateMenu()).catch(() => {});
+  if (action === 'help') openHelp().catch(() => {});
+  if (action === 'notice') openNotice().catch(() => {});
+  if (action === 'archived') {showArchived=!showArchived;render(state);}
+});
 $('help-frame').addEventListener('load', () => applyTheme($('help-frame').contentDocument?.documentElement));
-$('help').addEventListener('click', () => openHelp().catch(() => {}));
 $('empty-help').addEventListener('click', () => openHelp().catch(() => {}));
 $('help-tools').addEventListener('click', () => showHelpTools($('tools-panel').hidden));
 for (const [id, key] of Object.entries({'tool-remote':'remoteDisplay', 'tool-display':'displayControl', 'tool-catalog':'catalog', 'tool-brand':'brand'})) {
@@ -294,7 +307,6 @@ $('form').addEventListener('submit', async event => { event.preventDefault();
   } catch (err) { $('form-error').textContent = err.message; }
 });
 $('account-name').addEventListener('input', () => { $('profile-name').checked = false; });
-$('archived').addEventListener('change', () => render(state));
 $('sidebar-toggle').addEventListener('click', () => invoke(window.coze.sidebar(!state.sidebarCollapsed)).catch(() => {}));
 $('archive').addEventListener('click', () => invoke(window.coze.archive(state.selected)).catch(() => {}));
 $('clear-account-data').addEventListener('click', async () => {
@@ -318,8 +330,7 @@ $('reload-all').addEventListener('click', async () => {
     refreshSummary = result.refreshed
       ? '已开始刷新 ' + result.refreshed + ' 个网页' + (details.length ? '，' + details.join('，') : '')
       : details.length ? details.join('，') : '当前没有已打开的网页';
-    $('message').textContent = refreshSummary;
-    $('message').className = result.failed ? 'sidebar-message error' : 'sidebar-message';
+    setMessage(refreshSummary,Boolean(result.failed));
   } catch { /* invoke displays the error. */ }
   finally {
     reloadPending = false;

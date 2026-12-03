@@ -17,7 +17,7 @@ exports.run=async({win,browser,store,root})=>{
     await toolbar.open(win,'查看提示…');await until(()=>shell('document.querySelector("#notice-dialog").open'));
     assert.equal(browser.overlay,true);assert.match(await shell('document.querySelector("#message").textContent'),/当前头像/);
     await shell('document.querySelector("#notice-close").click();null');await until(()=>!browser.overlay);
-    if(process.env.COZE_COMPACT_PREVIEW){const image=await win.webContents.capturePage({x:0,y:0,width:compact?76:232,height:await shell('innerHeight')});fs.writeFileSync(process.env.COZE_COMPACT_PREVIEW+'-'+height+'-'+compact+'.png',image.toPNG());}
+    if(process.env.COZE_COMPACT_PREVIEW){await shell('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');const image=await win.webContents.capturePage({x:0,y:0,width:compact?76:232,height:await shell('innerHeight')});fs.writeFileSync(process.env.COZE_COMPACT_PREVIEW+'-'+height+'-'+compact+'.png',image.toPNG());}
   }
   const plist=path.resolve(path.dirname(process.execPath),'../Info.plist');
   assert.equal(execFileSync('/usr/libexec/PlistBuddy',['-c','Print :CFBundleDisplayName',plist],{encoding:'utf8'}).trim(),'智进化 AI 聚合工作台');

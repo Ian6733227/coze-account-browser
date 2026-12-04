@@ -304,11 +304,12 @@ final class AppRuntime: BrowserControlState {
         }
     }
 
-    func scheduleRefreshTimer() {
+    func scheduleRefreshTimer(testInterval: TimeInterval? = nil) {
         refreshTimer?.invalidate()
         let minutes = store.ui.refreshMinutes
         guard minutes > 0 else { return }
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(minutes * 60), repeats: true) { [weak self] _ in
+        let fixtureInterval = synthetic ? testInterval : nil
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: fixtureInterval ?? TimeInterval(minutes * 60), repeats: fixtureInterval == nil) { [weak self] _ in
             self?.refreshAllOpenPages()
         }
     }

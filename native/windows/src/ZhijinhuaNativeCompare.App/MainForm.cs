@@ -515,7 +515,7 @@ internal sealed class MainForm : Form
         return true;
     }
 
-    internal async Task<bool> VerifyRefreshAllAsync()
+    internal async Task<bool> VerifyRefreshAllAsync(bool timed = false)
     {
         if (!_launch.SelfTest) return false;
         var origins = new Dictionary<Guid, string>();
@@ -526,10 +526,17 @@ internal sealed class MainForm : Form
             origins[id] = await view.ExecuteScriptAsync("performance.timeOrigin");
         }
         if (origins.Count < 2 || origins.Values.Contains("null")) return false;
-        RefreshAllOpen();
+        var previous = _store.Ui.RefreshMinutes;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         try
         {
+            if (timed)
+            {
+                _store.SetRefreshMinutes(15);
+                if (new AccountStore(_paths, _config).Ui.RefreshMinutes != 15) return false;
+                ScheduleRefreshTimer(testInterval: 500);
+            }
+            else RefreshAllOpen();
             while (origins.Count > 0)
             {
                 foreach (var (id, before) in origins.ToArray())
@@ -544,6 +551,14 @@ internal sealed class MainForm : Form
             return true;
         }
         catch (OperationCanceledException) { return false; }
+        finally
+        {
+            if (timed)
+            {
+                _store.SetRefreshMinutes(previous);
+                ScheduleRefreshTimer();
+            }
+        }
     }
 
     internal async Task<bool> VerifyAttachmentDownloadAsync()
@@ -713,15 +728,20 @@ internal sealed class MainForm : Form
         foreach (var session in _sessions.Values.Where(s => s.IsRunning)) session.ReloadAll(skipIfNavigating: true);
     }
 
-    private void ScheduleRefreshTimer()
+    private void ScheduleRefreshTimer(int? testInterval = null)
     {
         _refreshTimer?.Stop();
         _refreshTimer?.Dispose();
         _refreshTimer = null;
         var mins = _store.Ui.RefreshMinutes;
         if (mins <= 0) return;
-        _refreshTimer = new System.Windows.Forms.Timer { Interval = mins * 60_000 };
-        _refreshTimer.Tick += (_, _) => RefreshAllOpen();
+        var fixtureInterval = _launch.SelfTest ? testInterval : null;
+        _refreshTimer = new System.Windows.Forms.Timer { Interval = fixtureInterval ?? mins * 60_000 };
+        _refreshTimer.Tick += (_, _) =>
+        {
+            if (fixtureInterval != null) _refreshTimer?.Stop();
+            RefreshAllOpen();
+        };
         _refreshTimer.Start();
     }
 

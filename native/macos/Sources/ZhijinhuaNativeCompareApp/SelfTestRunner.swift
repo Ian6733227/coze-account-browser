@@ -103,6 +103,7 @@ import NativeCompareCore
             try await exercisePopup(accounts[0])
             try await exercisePauseAndClear(accounts[0], unaffected: accounts[1])
             try await exerciseRefreshAll(accounts)
+            try await exerciseRefreshAll(accounts, timed: true)
             try await exerciseDownload(accounts[0])
             try await exerciseAccountList(accounts)
         }
@@ -272,17 +273,32 @@ import NativeCompareCore
         throw NSError(domain: "Harness", code: 9)
     }
 
-    private func exerciseRefreshAll(_ accounts: [AccountRecord]) async throws {
+    private func exerciseRefreshAll(_ accounts: [AccountRecord], timed: Bool = false) async throws {
+        let test = timed ? "timed_refresh_open_pages" : "refresh_all_open_pages"
+        let previous = runtime.store.ui.refreshMinutes
         var original: [UUID: Double] = [:]
         for account in accounts {
             guard let session = runtime.sessionById(account.id), !session.isLoading,
                   let origin = try await js(session, "performance.timeOrigin") as? Double else {
-                record("refresh_all_open_pages", false, "fixture was not ready for refresh")
+                record(test, false, "fixture was not ready for refresh")
                 return
             }
             original[account.id] = origin
         }
-        runtime.refreshAllOpenPages()
+        defer {
+            if timed {
+                try? runtime.store.setRefreshMinutes(previous)
+                runtime.scheduleRefreshTimer()
+            }
+        }
+        if timed {
+            try runtime.store.setRefreshMinutes(15)
+            let saved = try AccountStore(paths: paths, config: runtime.config).ui.refreshMinutes
+            guard saved == 15 else { record(test, false, "refresh setting did not persist"); return }
+            runtime.scheduleRefreshTimer(testInterval: 0.5)
+        } else {
+            runtime.refreshAllOpenPages()
+        }
         let deadline = ProcessInfo.processInfo.systemUptime + 12
         var pending = Set(original.keys)
         while !pending.isEmpty && ProcessInfo.processInfo.systemUptime < deadline {
@@ -294,7 +310,7 @@ import NativeCompareCore
             }
             if !pending.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
         }
-        record("refresh_all_open_pages", pending.isEmpty, "\(original.count - pending.count)/\(original.count) fixture documents reloaded")
+        record(test, pending.isEmpty, "\(original.count - pending.count)/\(original.count) fixture documents reloaded")
     }
 
     private func exerciseDownload(_ account: AccountRecord) async throws {

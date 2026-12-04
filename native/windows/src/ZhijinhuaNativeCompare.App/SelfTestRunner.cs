@@ -76,6 +76,8 @@ internal sealed class SelfTestRunner
                 results.Add(new("clear_affects_only_target_store", lifecycle.Clear, "temporary WebView2 profile"));
                 results.Add(new("refresh_all_open_pages", await _form.VerifyRefreshAllAsync(),
                     "all open primary fixture documents show a new navigation time origin"));
+                results.Add(new("timed_refresh_open_pages", await _form.VerifyRefreshAllAsync(timed: true),
+                    "saved the 15 minute preference and exercised the scheduled callback with a short test interval"));
                 results.Add(new("attachment_download", await _form.VerifyAttachmentDownloadAsync(),
                     "downloaded attachment bytes match inside the test profile"));
                 var list = await _form.VerifyAccountListOperationsAsync();

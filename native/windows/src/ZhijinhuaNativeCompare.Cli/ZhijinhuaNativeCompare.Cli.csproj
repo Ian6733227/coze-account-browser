@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Zhijinhua.NativeCompare.Cli</RootNamespace>
+    <AssemblyName>zhijinhua-native-compare</AssemblyName>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ZhijinhuaNativeCompare.Core\ZhijinhuaNativeCompare.Core.csproj" />
+  </ItemGroup>
+</Project>

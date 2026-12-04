@@ -1,0 +1,376 @@
+// Shared native compare core — mirrors macOS NativeCompareCore behavior.
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace Zhijinhua.NativeCompare.Core;
+
+public static class NativeMetadata
+{
+    public const string IpcEndpointVersion = "native-compare-v1";
+}
+
+public sealed class AppIdentity
+{
+    public string AppId { get; set; } = "";
+    public string BundleId { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string InternalName { get; set; } = "";
+    public string Version { get; set; } = "";
+    public int ProtocolVersion { get; set; }
+    public string MinimumMacOS { get; set; } = "";
+    public string DataDirName { get; set; } = "";
+    public string ElectronDataDirName { get; set; } = "";
+    public string CandidateRootMarker { get; set; } = "";
+}
+
+public sealed class SharedConfig
+{
+    public Dictionary<string, PlatformDef> Platforms { get; init; } = new();
+    public Dictionary<string, ThemeDef> Themes { get; init; } = new();
+    public Dictionary<string, string> ProfileScripts { get; init; } = new();
+    public AppIdentity Identity { get; init; } = new();
+
+    public static SharedConfig Load()
+    {
+        var identity = JsonSerializer.Deserialize<AppIdentity>(ResourceLoader.ReadText("app-identity.json"))!;
+        var platforms = JsonSerializer.Deserialize<Dictionary<string, PlatformDef>>(ResourceLoader.ReadText("platforms.json"))!;
+        var themes = JsonSerializer.Deserialize<Dictionary<string, ThemeDef>>(ResourceLoader.ReadText("themes.json"))!;
+        var scripts = JsonSerializer.Deserialize<Dictionary<string, string>>(ResourceLoader.ReadText("profile-scripts.json"))!;
+        return new SharedConfig { Identity = identity, Platforms = platforms, Themes = themes, ProfileScripts = scripts };
+    }
+
+    public bool KnownPlatform(string? id) => id != null && Platforms.ContainsKey(id);
+    public bool KnownTheme(string? id) => id != null && Themes.ContainsKey(id);
+    public bool MatchesPlatform(AccountRecord account, string view) => view == "all" || (account.Platform ?? "coze") == view;
+}
+
+public sealed class PlatformDef { public string Label { get; set; } = ""; public string Home { get; set; } = ""; }
+public sealed class ThemeDef { public string Label { get; set; } = ""; public string Scheme { get; set; } = ""; public Dictionary<string, string> Colors { get; set; } = new(); }
+
+public static class ResourceLoader
+{
+    public static string ReadText(string name)
+    {
+        var asm = typeof(ResourceLoader).Assembly;
+        var full = asm.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith(name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new FileNotFoundException(name);
+        using var stream = asm.GetManifestResourceStream(full)!;
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+}
+
+public sealed class DataPaths
+{
+    public string Root { get; }
+    public AppIdentity Identity { get; }
+
+    public DataPaths(string root, AppIdentity identity)
+    {
+        CandidateRootGuard.Validate(root, identity);
+        Root = Path.GetFullPath(root);
+        Identity = identity;
+    }
+
+    public static string DefaultRoot(AppIdentity identity)
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        return Path.Combine(appData, identity.DataDirName);
+    }
+
+    public string AccountsFile => Path.Combine(Root, "accounts.json");
+    public string UiStateFile => Path.Combine(Root, "ui-state.json");
+    public string MarkerFile => Path.Combine(Root, Identity.CandidateRootMarker);
+    public string LockFile => Path.Combine(Root, ".single-instance.lock");
+    public string SessionsDirectory => Path.Combine(Root, "Sessions");
+
+    public string RootDigest
+    {
+        get
+        {
+            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(Root));
+            return Convert.ToHexString(bytes).ToLowerInvariant()[..16];
+        }
+    }
+
+    public string ControlDirectory
+    {
+        get
+        {
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(local, Identity.DataDirName, "control", RootDigest);
+        }
+    }
+
+    public string PipeName => $@"\\.\pipe\zhijinhua-native-compare-{UserMarker()}-{RootDigest}";
+    public string ControlMarker => Path.Combine(ControlDirectory, "endpoint.json");
+
+    private static string UserMarker()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).ToLowerInvariant();
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(home)))[..12];
+    }
+
+    public void EnsureRoot()
+    {
+        Directory.CreateDirectory(Root);
+        if (!File.Exists(MarkerFile))
+        {
+            var marker = JsonSerializer.Serialize(new { appId = Identity.AppId, owner = Environment.UserName, createdAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+            File.WriteAllText(MarkerFile, marker + "\n");
+        }
+    }
+}
+
+public static class CandidateRootGuard
+{
+    public static void Validate(string root, AppIdentity identity)
+    {
+        var electron = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), identity.ElectronDataDirName);
+        if (Path.GetFullPath(root).Equals(Path.GetFullPath(electron), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("不能使用 Electron 默认资料目录。");
+    }
+}
+
+public sealed class ProfileSnapshot
+{
+    public string Name { get; set; } = "";
+    public string Avatar { get; set; } = "";
+    public double SyncedAt { get; set; }
+}
+
+public sealed class AccountRecord
+{
+    public Guid Id { get; set; }
+    public string? Platform { get; set; }
+    public bool? ProfileNamePreference { get; set; }
+    public string Name { get; set; } = "";
+    public string Note { get; set; } = "";
+    public bool Archived { get; set; }
+    public bool UseProfileName { get; set; } = true;
+    public string AvatarMode { get; set; } = "sync";
+    public string CustomAvatar { get; set; } = "";
+    public ProfileSnapshot Profile { get; set; } = new();
+
+    [JsonIgnore]
+    public string DisplayName => UseProfileName && !string.IsNullOrWhiteSpace(Profile.Name) ? Profile.Name : Name;
+}
+
+public sealed class UIState
+{
+    public bool SidebarCollapsed { get; set; }
+    public ResumePointer? Resume { get; set; }
+    public List<Guid> SidebarOrder { get; set; } = new();
+    public string PlatformView { get; set; } = "all";
+    public string Theme { get; set; } = "classic";
+    public int RefreshMinutes { get; set; }
+}
+
+public sealed class ResumePointer
+{
+    public Guid AccountId { get; set; }
+    public string? Url { get; set; }
+}
+
+public sealed class AccountStore
+{
+    private readonly DataPaths _paths;
+    private readonly SharedConfig _config;
+    public List<AccountRecord> Accounts { get; private set; }
+    public UIState Ui { get; private set; }
+
+    public AccountStore(DataPaths paths, SharedConfig config)
+    {
+        _paths = paths;
+        _config = config;
+        paths.EnsureRoot();
+        if (File.Exists(paths.AccountsFile))
+            Accounts = Validate(JsonSerializer.Deserialize<List<AccountRecord>>(File.ReadAllText(paths.AccountsFile)) ?? throw new InvalidOperationException());
+        else
+        {
+            Accounts = Enumerable.Range(1, 5).Select(i => new AccountRecord { Id = Guid.NewGuid(), Name = $"扣子账号 {i}" }).ToList();
+            Save(Accounts);
+        }
+        Ui = File.Exists(paths.UiStateFile)
+            ? JsonSerializer.Deserialize<UIState>(File.ReadAllText(paths.UiStateFile)) ?? new UIState()
+            : new UIState();
+        Ui = NormalizeUi(Ui);
+    }
+
+    public List<AccountRecord> OrderedAccounts()
+    {
+        var map = Accounts.ToDictionary(a => a.Id);
+        var order = new List<Guid>(Ui.SidebarOrder.Where(map.ContainsKey));
+        foreach (var a in Accounts)
+            if (!order.Contains(a.Id)) order.Add(a.Id);
+        return order.Select(id => map[id]).ToList();
+    }
+
+    public int? AccountNumber(Guid id)
+    {
+        var idx = Accounts.FindIndex(a => a.Id == id);
+        return idx >= 0 ? idx + 1 : null;
+    }
+
+    public AccountRecord Get(Guid id) => Accounts.FirstOrDefault(a => a.Id == id) ?? throw new InvalidOperationException("没有找到这个账号");
+
+    public void MoveSidebarAccount(Guid id, string direction, bool showArchived, Guid? selected)
+    {
+        _ = Get(id);
+        var visible = OrderedAccounts().Where(a => _config.MatchesPlatform(a, Ui.PlatformView) && (!a.Archived || showArchived || a.Id == selected)).ToList();
+        var index = visible.FindIndex(a => a.Id == id);
+        if (index < 0) return;
+        var neighbor = direction == "up" ? index - 1 : index + 1;
+        if (neighbor < 0 || neighbor >= visible.Count) return;
+        var order = OrderedAccounts().Select(a => a.Id).ToList();
+        (order[order.IndexOf(id)], order[order.IndexOf(visible[neighbor].Id)]) = (order[order.IndexOf(visible[neighbor].Id)], order[order.IndexOf(id)]);
+        Ui.SidebarOrder = order;
+        PersistUi();
+    }
+
+    public void Remove(Guid id)
+    {
+        Get(id);
+        Accounts = Accounts.Where(a => a.Id != id).ToList();
+        Ui.SidebarOrder.RemoveAll(x => x == id);
+        if (Ui.Resume?.AccountId == id) Ui.Resume = null;
+        Save(Accounts);
+        PersistUi();
+    }
+
+    public void SetSidebarCollapsed(bool value) { Ui.SidebarCollapsed = value; PersistUi(); }
+    public void SetTheme(string theme) { if (_config.KnownTheme(theme)) { Ui.Theme = theme; PersistUi(); } }
+    public void SetRefreshMinutes(int minutes) { if (new[] { 0, 15, 30, 60, 1440 }.Contains(minutes)) { Ui.RefreshMinutes = minutes; PersistUi(); } }
+
+    public (Guid accountId, string? url)? StartupSelection()
+    {
+        var visible = OrderedAccounts().Where(a => !a.Archived && _config.MatchesPlatform(a, Ui.PlatformView)).ToList();
+        if (visible.Count == 0) return null;
+        var picked = visible.FirstOrDefault(a => a.Id == Ui.Resume?.AccountId) ?? visible[0];
+        var url = picked.Id == Ui.Resume?.AccountId ? Ui.Resume?.Url : null;
+        return (picked.Id, url);
+    }
+
+    private void Save(List<AccountRecord> accounts)
+    {
+        Accounts = Validate(accounts);
+        AtomicWrite.WriteText(_paths.AccountsFile, JsonSerializer.Serialize(Accounts, new JsonSerializerOptions { WriteIndented = true }) + "\n");
+    }
+
+    private void PersistUi() => AtomicWrite.WriteText(_paths.UiStateFile, JsonSerializer.Serialize(Ui) + "\n");
+
+    private UIState NormalizeUi(UIState ui)
+    {
+        var ids = Accounts.Select(a => a.Id).ToHashSet();
+        ui.SidebarOrder = ui.SidebarOrder.Where(ids.Contains).ToList();
+        if (!_config.KnownTheme(ui.Theme)) ui.Theme = "classic";
+        if (!_config.KnownPlatform(ui.PlatformView) && ui.PlatformView != "all") ui.PlatformView = "all";
+        if (!new[] { 0, 15, 30, 60, 1440 }.Contains(ui.RefreshMinutes)) ui.RefreshMinutes = 0;
+        if (ui.Resume != null && !ids.Contains(ui.Resume.AccountId)) ui.Resume = null;
+        return ui;
+    }
+
+    public static List<AccountRecord> Validate(List<AccountRecord> accounts)
+    {
+        var seen = new HashSet<string>();
+        foreach (var a in accounts)
+        {
+            var id = a.Id.ToString().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(a.Name) || a.Name.Length > 80 || !seen.Add(id))
+                throw new InvalidOperationException("账号记录无效");
+        }
+        return accounts;
+    }
+}
+
+public static class AtomicWrite
+{
+    public static void WriteText(string path, string text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var tmp = path + ".tmp." + Environment.ProcessId;
+        File.WriteAllText(tmp, text);
+        if (File.Exists(path)) File.Replace(tmp, path, null);
+        else File.Move(tmp, path);
+    }
+}
+
+public static class URLPolicy
+{
+    private static readonly HashSet<string> CozeHosts = new(StringComparer.OrdinalIgnoreCase) { "coze.cn", "www.coze.cn", "space.coze.cn" };
+
+    public static string AccountPageURL(string value, string platform, IReadOnlyDictionary<string, string> homes)
+    {
+        if (platform == "coze") return PageURL(value);
+        if (!homes.TryGetValue(platform, out var home) || value.Length > 4096) throw new ArgumentException("请使用该平台登记的首页链接。");
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var url) || !Uri.TryCreate(home, UriKind.Absolute, out var homeUri))
+            throw new ArgumentException("链接格式不正确。");
+        var path = url.AbsolutePath.TrimEnd('/');
+        if (string.IsNullOrEmpty(path)) path = "/";
+        var homePath = homeUri.AbsolutePath.TrimEnd('/');
+        if (string.IsNullOrEmpty(homePath)) homePath = "/";
+        if (url.Scheme != homeUri.Scheme || url.Host != homeUri.Host || !string.IsNullOrEmpty(url.Query) || !string.IsNullOrEmpty(url.Fragment) || path != homePath)
+            throw new ArgumentException("请使用该平台登记的首页链接。");
+        return url.ToString();
+    }
+
+    public static string PageURL(string value)
+    {
+        if (value.Length > 4096 || !Uri.TryCreate(value, UriKind.Absolute, out var url))
+            throw new ArgumentException("链接格式不正确。");
+        if (url.Scheme != "https" || url.Host is null || !CozeHosts.Contains(url.Host) || !url.IsDefaultPort)
+            throw new ArgumentException("仅支持扣子官网的HTTPS页面链接。");
+        var route = Uri.UnescapeDataString(url.AbsolutePath).Replace('\\', '/');
+        if (route != "/" && !Regex.IsMatch(route, @"^/(session|project|space|task|chat|workspaces|agent|agents|store|overview|home)(/|$)"))
+            throw new ArgumentException("页面路径不正确。");
+        foreach (var key in url.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Select(p => p.Split('=')[0]))
+            if (Regex.IsMatch(key, @"(token|password|secret|authorization|api.?key|^code$)", RegexOptions.IgnoreCase))
+                throw new ArgumentException("认证参数不允许。");
+        return url.ToString();
+    }
+
+    public static string? SafeResumeURL(string value, string platform, IReadOnlyDictionary<string, string> homes)
+    {
+        try
+        {
+            var full = AccountPageURL(value, platform, homes);
+            var uri = new Uri(full);
+            return uri.GetLeftPart(UriPartial.Path);
+        }
+        catch { return null; }
+    }
+}
+
+public static class AccountResolver
+{
+    public static AccountRecord Resolve(AccountStore store, string? selector, Guid? fallback)
+    {
+        var raw = selector?.Trim() ?? "";
+        if (string.IsNullOrEmpty(raw) && fallback != null) return store.Get(fallback.Value);
+        if (string.IsNullOrEmpty(raw) || raw.Length > 80) throw new ControlException("INVALID_ACCOUNT", "请使用账号编号、固定ID或名称。");
+        if (Regex.IsMatch(raw, @"^[1-9]\d*$"))
+        {
+            var n = int.Parse(raw);
+            if (n <= store.Accounts.Count) return store.Accounts[n - 1];
+        }
+        if (Guid.TryParse(raw, out var id))
+        {
+            var byId = store.Accounts.FirstOrDefault(a => a.Id == id);
+            if (byId != null) return byId;
+        }
+        var byName = store.Accounts.Where(a => a.Name == raw || (a.UseProfileName && a.Profile.Name == raw)).ToList();
+        if (byName.Count > 1) throw new ControlException("AMBIGUOUS_ACCOUNT", "有多个同名账号");
+        if (byName.Count == 1) return byName[0];
+        throw new ControlException("ACCOUNT_NOT_FOUND", "没有找到该账号");
+    }
+}
+
+public sealed class ControlException : Exception
+{
+    public string Code { get; }
+    public ControlException(string code, string message) : base(message) => Code = code;
+}

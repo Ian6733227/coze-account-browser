@@ -1,0 +1,66 @@
+import Foundation
+
+public struct ProfileSnapshot: Codable, Equatable, Sendable {
+    public var name: String
+    public var avatar: String
+    public var syncedAt: Double
+
+    public init(name: String = "", avatar: String = "", syncedAt: Double = 0) {
+        self.name = name
+        self.avatar = avatar
+        self.syncedAt = syncedAt
+    }
+}
+
+public struct AccountRecord: Codable, Equatable, Sendable, Identifiable {
+    public let id: UUID
+    public var platform: String?
+    public var profileNamePreference: Bool?
+    public var name: String
+    public var note: String
+    public var archived: Bool
+    public var useProfileName: Bool
+    public var avatarMode: String
+    public var customAvatar: String
+    public var profile: ProfileSnapshot
+
+    public var displayName: String {
+        if useProfileName, !profile.name.isEmpty { return profile.name }
+        return name
+    }
+}
+
+public struct UIState: Codable, Equatable, Sendable {
+    public var sidebarCollapsed: Bool
+    public var resume: ResumePointer?
+    public var sidebarOrder: [UUID]
+    public var platformView: String
+    public var theme: String
+    public var refreshMinutes: Int
+
+    public init(
+        sidebarCollapsed: Bool = false,
+        resume: ResumePointer? = nil,
+        sidebarOrder: [UUID] = [],
+        platformView: String = "all",
+        theme: String = "classic",
+        refreshMinutes: Int = 0
+    ) {
+        self.sidebarCollapsed = sidebarCollapsed
+        self.resume = resume
+        self.sidebarOrder = sidebarOrder
+        self.platformView = platformView
+        self.theme = theme
+        self.refreshMinutes = refreshMinutes
+    }
+}
+
+public struct ResumePointer: Codable, Equatable, Sendable {
+    public var accountId: UUID
+    public var url: String?
+}
+
+public enum AvatarMode: String {
+    case sync
+    case custom
+}

@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Native Compare Isolation Fixture</title></head>
+<body>
+<p id="aid">account</p>
+<script>
+const key = new URLSearchParams(location.search).get('id') || 'default';
+document.getElementById('aid').textContent = key;
+localStorage.setItem('native-compare-fixture', key);
+document.cookie = 'fixture='+key+'; path=/';
+</script>
+</body>
+</html>

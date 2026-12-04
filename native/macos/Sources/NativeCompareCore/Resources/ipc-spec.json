@@ -1,0 +1,52 @@
+{
+  "protocolVersion": 1,
+  "endpointVersion": "native-compare-v1",
+  "transport": {
+    "macos": {
+      "type": "unix",
+      "directoryPattern": "${tmpdir}/zhijinhua-native-compare-${uid}-${rootDigest}",
+      "socketName": "control.sock",
+      "markerFile": "endpoint.json",
+      "directoryMode": "0700",
+      "socketMode": "0600"
+    },
+    "windows": {
+      "type": "named-pipe",
+      "directoryPattern": "${localAppData}/ZhijinhuaWorkbenchNativeCompare/control/${rootDigest}",
+      "pipePattern": "\\\\.\\pipe\\zhijinhua-native-compare-${userMarker}-${rootDigest}",
+      "markerFile": "endpoint.json",
+      "pipeOptions": "CurrentUserOnly"
+    }
+  },
+  "limits": {
+    "maxRequestBytes": 16384,
+    "maxResponseBytes": 1048576,
+    "idleDisconnectMs": 5000,
+    "maxConcurrentClients": 32
+  },
+  "commands": [
+    "status",
+    "accounts",
+    "switch",
+    "open",
+    "open-all",
+    "sidebar"
+  ],
+  "cliCommands": [
+    "launch",
+    "accounts",
+    "status",
+    "switch",
+    "open",
+    "open-all",
+    "sidebar",
+    "endpoint",
+    "help",
+    "version"
+  ],
+  "exitCodes": {
+    "success": 0,
+    "failure": 1,
+    "invalidArgument": 2
+  }
+}

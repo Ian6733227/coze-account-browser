@@ -1,0 +1,70 @@
+name: Native comparison build and unit
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-compare.yml'
+permissions:
+  contents: read
+concurrency:
+  group: native-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos-build-unit:
+    runs-on: macos-26
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: native/macos
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Record toolchain
+        run: |
+          mkdir -p ../ci-logs
+          { sw_vers; uname -m; swift --version; } | tee ../ci-logs/mac-toolchain.txt
+      - name: Swift unit and app compile (no GUI)
+        run: |
+          set -o pipefail
+          swift test --jobs 2 2>&1 | tee ../ci-logs/swift-test.log
+          swift build -c release --jobs 2 2>&1 | tee ../ci-logs/swift-build.log
+      - name: Save build logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-mac-build-logs
+          path: native/ci-logs/**
+  windows-build-unit:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: native/windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore lock files
+        run: |
+          New-Item -ItemType Directory -Force ../ci-logs | Out-Null
+          dotnet --info | Tee-Object ../ci-logs/dotnet-info.txt
+          dotnet restore ZhijinhuaNativeCompare.sln --use-lock-file 2>&1 | Tee-Object ../ci-logs/dotnet-restore.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile native Windows app and tests (no GUI)
+        run: |
+          dotnet build ZhijinhuaNativeCompare.sln -c Release --no-restore 2>&1 | Tee-Object ../ci-logs/dotnet-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test tests/ZhijinhuaNativeCompare.Core.Tests/ZhijinhuaNativeCompare.Core.Tests.csproj -c Release --no-build --logger "trx;LogFileName=core.trx" 2>&1 | Tee-Object ../ci-logs/dotnet-test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save build logs and resolved locks
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-windows-build-logs
+          path: |
+            native/ci-logs/**
+            native/windows/**/packages.lock.json
+            native/windows/**/TestResults/**

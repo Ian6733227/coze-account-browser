@@ -1,0 +1,10 @@
+dist/
+.qa-run/
+**/bin/
+**/obj/
+.build/
+*.user
+bench/results/**
+macos/dist/
+windows/dist/
+update-native-test-private.pem

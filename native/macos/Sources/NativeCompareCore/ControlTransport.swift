@@ -1,0 +1,186 @@
+import Foundation
+
+public final class ControlServer {
+    private let paths: DataPaths
+    private let token: String
+    private let dispatcher: ControlDispatcher
+    private var listenFD: Int32 = -1
+    private var acceptSource: DispatchSourceRead?
+    private let queue = DispatchQueue(label: "native-compare.control.server")
+
+    public init(paths: DataPaths, token: String, dispatcher: ControlDispatcher) {
+        self.paths = paths
+        self.token = token
+        self.dispatcher = dispatcher
+    }
+
+    public func start() throws {
+        let dir = paths.controlDirectory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        let socketPath = paths.controlSocket.path
+        if FileManager.default.fileExists(atPath: socketPath) {
+            try FileManager.default.removeItem(atPath: socketPath)
+        }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        _ = withUnsafeMutablePointer(to: &addr.sun_path.0) { ptr in
+            socketPath.withCString { strncpy(ptr, $0, MemoryLayout.size(ofValue: addr.sun_path) - 1) }
+        }
+        let bindResult = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bindResult == 0 else { close(fd); throw POSIXError(errno) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: socketPath)
+        guard listen(fd, 32) == 0 else { close(fd); throw POSIXError(errno) }
+        listenFD = fd
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self] in self?.acceptConnections() }
+        source.resume()
+        acceptSource = source
+        let marker: [String: Any] = [
+            "digest": String(paths.rootDigest),
+            "pid": ProcessInfo.processInfo.processIdentifier,
+            "at": Date().timeIntervalSince1970,
+            "token": token,
+            "endpointVersion": NativeCompareMetadata.ipcEndpointVersion
+        ]
+        let data = try JSONSerialization.data(withJSONObject: marker, options: [.sortedKeys])
+        try data.write(to: paths.controlMarker)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.controlMarker.path)
+    }
+
+    public func stop() {
+        acceptSource?.cancel()
+        acceptSource = nil
+        if listenFD >= 0 {
+            close(listenFD)
+            listenFD = -1
+        }
+        try? FileManager.default.removeItem(at: paths.controlSocket)
+    }
+
+    private func acceptConnections() {
+        repeat {
+            let client = accept(listenFD, nil, nil)
+            if client < 0 { break }
+            queue.async { [weak self] in self?.serve(clientFD: client) }
+        } while true
+    }
+
+    private func serve(clientFD: Int32) {
+        defer { close(clientFD) }
+        var received = Data()
+        var chunk = [UInt8](repeating: 0, count: 2048)
+        let deadline = DispatchTime.now() + .seconds(5)
+        while received.count < 16_384 {
+            let n = read(clientFD, &chunk, chunk.count)
+            if n > 0 {
+                received.append(contentsOf: chunk.prefix(n))
+                if received.contains(0x0A) { break }
+            } else { break }
+            if DispatchTime.now() > deadline { break }
+        }
+        let response: ControlResponse
+        if let newline = received.firstIndex(of: 0x0A) {
+            let line = received[..<newline]
+            response = process(line: line)
+        } else {
+            response = .failure(requestId: nil, error: .init(code: "INVALID_REQUEST", message: "请求协议不正确。"))
+        }
+        if let data = try? JSONEncoder().encode(response) {
+            var payload = data
+            payload.append(0x0A)
+            _ = payload.withUnsafeBytes { write(clientFD, $0.baseAddress, $0.count) }
+        }
+    }
+
+    private func process(line: Data) -> ControlResponse {
+        let decoder = JSONDecoder()
+        var requestId: String?
+        do {
+            let request = try decoder.decode(ControlRequest.self, from: line)
+            requestId = request.requestId
+            let result = try dispatcher.handle(request: request, authToken: request.auth, expectedToken: token)
+            return .success(requestId: request.requestId, result: result)
+        } catch let error as ControlError {
+            return .failure(requestId: requestId, error: .init(code: error.code.rawValue, message: error.message))
+        } catch {
+            return .failure(requestId: requestId, error: .init(code: "INVALID_REQUEST", message: error.localizedDescription))
+        }
+    }
+}
+
+public enum ControlClient {
+    public static func endpoint(paths: DataPaths) -> [String: Any] {
+        [
+            "protocolVersion": 1,
+            "endpointVersion": NativeCompareMetadata.ipcEndpointVersion,
+            "transport": "unix",
+            "directory": paths.controlDirectory.path,
+            "socket": paths.controlSocket.path,
+            "address": paths.controlSocket.path
+        ]
+    }
+
+    public static func request(
+        paths: DataPaths,
+        command: String,
+        params: [String: Any],
+        timeout: TimeInterval
+    ) throws -> [String: Any] {
+        guard FileManager.default.fileExists(atPath: paths.controlSocket.path) else {
+            throw NSError(domain: "NativeCompare", code: Int(EHOSTDOWN), userInfo: [NSLocalizedDescriptionKey: "控制接口未运行"])
+        }
+        let marker = try JSONSerialization.jsonObject(with: Data(contentsOf: paths.controlMarker)) as? [String: Any]
+        let token = marker?["token"] as? String
+        let requestId = UUID().uuidString
+        var body: [String: Any] = ["v": 1, "requestId": requestId, "command": command]
+        if let token { body["auth"] = token }
+        for (k, v) in params { body[k] = v }
+        let payload = try JSONSerialization.data(withJSONObject: body) + Data("\n".utf8)
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let path = paths.controlSocket.path
+        _ = withUnsafeMutablePointer(to: &addr.sun_path.0) { ptr in
+            path.withCString { strncpy(ptr, $0, MemoryLayout.size(ofValue: addr.sun_path) - 1) }
+        }
+        let connectResult = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connectResult == 0 else { throw POSIXError(.ECONNREFUSED) }
+        try payload.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            if write(fd, base, raw.count) != raw.count { throw POSIXError(.EIO) }
+        }
+        var received = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let n = read(fd, &chunk, chunk.count)
+            if n > 0 {
+                received.append(contentsOf: chunk.prefix(n))
+                if received.contains(0x0A) { break }
+            } else { break }
+        }
+        guard let newline = received.firstIndex(of: 0x0A) else {
+            throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "响应超时"])
+        }
+        guard var reply = try JSONSerialization.jsonObject(with: received[..<newline]) as? [String: Any] else {
+            throw NSError(domain: "NativeCompare", code: 1)
+        }
+        if let rid = reply["requestId"] as? String, rid != requestId {
+            throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "requestId mismatch"])
+        }
+        return reply
+    }
+}

@@ -1,0 +1,23 @@
+{
+  "platformIcons": {
+    "coze": "../../embedded/ui/platform-icons/coze.png",
+    "workbuddy": "../../embedded/ui/platform-icons/workbuddy.png",
+    "doubao": "../../embedded/ui/platform-icons/doubao.png",
+    "aily": "../../embedded/ui/platform-icons/aily.png",
+    "qwenwork": "../../embedded/ui/platform-icons/qwenwork.png",
+    "all": "../../embedded/ui/platform-icons/all.png"
+  },
+  "help": {
+    "markdown": "../../embedded/ui/help/使用帮助.md",
+    "htmlIndex": "../../embedded/ui/help/index.html",
+    "cliHtml": "../../embedded/ui/help/cli.html",
+    "css": "../../embedded/ui/help/help.css",
+    "tutorialVideo": "../../embedded/ui/help/tutorial.mp4",
+    "logo": "../../embedded/ui/help/assets/logo-multi-account-candidate.png"
+  },
+  "appIcon": {
+    "macos": "../../embedded/assets/ZhijinhuaApp.icns",
+    "windows": "../../embedded/assets/coze-multi-account.png"
+  },
+  "unifiedLoginPlaceholder": true
+}

@@ -1,0 +1,21 @@
+{
+  "appId": "cn.zhijinhua.workbench.nativecompare",
+  "schema": 1,
+  "defaultChannelPublished": false,
+  "feeds": {
+    "macos-arm64": {
+      "feedName": "update-native-macos-arm64.json",
+      "serverFeed": "https://soft.jiunai.tech/updates/zhijinhua-native-compare/macos-arm64.json"
+    },
+    "windows-x64": {
+      "feedName": "update-native-windows-x64.json",
+      "serverFeed": "https://soft.jiunai.tech/updates/zhijinhua-native-compare/windows-x64.json"
+    }
+  },
+  "publicKeyResource": "update-native-public-key.pem",
+  "maxPackageBytes": 536870912,
+  "allowedDownloadHostnames": [
+    "github.com",
+    "soft.jiunai.tech"
+  ]
+}

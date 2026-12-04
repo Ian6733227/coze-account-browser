@@ -5,7 +5,7 @@ using Zhijinhua.NativeCompare.Core;
 
 namespace Zhijinhua.NativeCompare.App;
 
-public sealed class MainForm : Form
+internal sealed class MainForm : Form
 {
     private readonly DataPaths _paths;
     private readonly SharedConfig _config;
@@ -13,22 +13,29 @@ public sealed class MainForm : Form
     private readonly LaunchOptions _launch;
     private readonly SyntheticFixtureServer? _fixture;
     private readonly ControlPipeServer _control;
-    private bool _allowClose;
+    private readonly IReadOnlyList<(string Id, string Label)> _platformsOrdered;
+    private readonly IReadOnlyList<(string Id, string Label)> _themesOrdered;
+    private readonly ImageList _avatarImages = new() { ImageSize = new Size(32, 32) };
     private readonly Dictionary<Guid, AccountWebSession> _sessions = new();
+    private readonly IWebFileChooser _fileChooser = new NativeWebFileChooser();
     private CoreWebView2Environment? _environment;
     private Guid? _selected;
     private bool _busy;
+    private bool _suppressSidebar;
+    private SplitContainer? _split;
     private readonly Panel _webHost = new() { Dock = DockStyle.Fill };
-    private readonly ListView _sidebar = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
-    private readonly Panel _overlay = new() { Dock = DockStyle.Fill, BackColor = Color.Transparent };
-    private readonly ComboBox _platformFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly ComboBox _themeBox = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly ComboBox _refreshBox = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly CheckBox _showHidden = new() { Text = "显示隐藏" };
-    private readonly TabControl _tabs = new() { Dock = DockStyle.Top, Height = 32 };
+    private readonly ListView _sidebar = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false };
+    private readonly Panel _overlay = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(160, 0, 0, 0) };
+    private readonly ComboBox _platformFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
+    private readonly ComboBox _themeBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
+    private readonly ComboBox _refreshBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
+    private readonly CheckBox _showHidden = new() { Text = "显示隐藏", AutoSize = true };
+    private readonly TabControl _tabs = new() { Dock = DockStyle.Top, Height = 28 };
     private readonly NotifyIcon _tray = new();
     private System.Windows.Forms.Timer? _refreshTimer;
+    private System.Windows.Forms.Timer? _profileTimer;
     private string _shutdownNonce = Guid.NewGuid().ToString();
+    private const int SidebarCompactWidth = 49;
 
     public MainForm(DataPaths paths, SharedConfig config, AccountStore store, string token, LaunchOptions launch)
     {
@@ -36,12 +43,10 @@ public sealed class MainForm : Form
         _config = config;
         _store = store;
         _launch = launch;
-        var synthetic = launch.Synthetic;
-        if (synthetic)
-        {
-            _fixture = new SyntheticFixtureServer();
-            _fixture.Start();
-        }
+        _platformsOrdered = UiCatalog.OrderedPlatforms(config);
+        _themesOrdered = UiCatalog.OrderedThemes(config);
+        if (launch.Synthetic)
+            _fixture = SyntheticFixtureRegistry.AttachOrCreate(paths.Root, launch.FixtureBaseUrl);
         Text = config.Identity.DisplayName;
         Width = 1280;
         Height = 840;
@@ -51,24 +56,7 @@ public sealed class MainForm : Form
         _control = new ControlPipeServer(paths, token, DispatchOnUi);
         _control.Start();
         FormClosing += OnFormClosing;
-        Shown += async (_, _) =>
-        {
-            InitChromeFromStore();
-            await EnsureEnvironmentAsync();
-            await BootstrapAllAccountsAsync();
-            ReloadSidebar();
-            ApplyTheme();
-            ScheduleRefreshTimer();
-            if (_launch.SelfTest)
-            {
-                var manifest = _launch.QaManifest ?? Path.Combine(_paths.Root, "self-test-results.json");
-                var code = await new SelfTestRunner(this, _paths, manifest).RunAsync();
-                _allowClose = true;
-                ShutdownReceiptWriter.Write(_paths, _shutdownNonce);
-                Close();
-                Environment.ExitCode = code;
-            }
-        };
+        Shown += async (_, _) => await OnShownAsync();
         _tray.Icon = SystemIcons.Application;
         _tray.Text = config.Identity.DisplayName;
         _tray.Visible = true;
@@ -77,35 +65,53 @@ public sealed class MainForm : Form
         trayMenu.Items.Add("打开窗口", null, (_, _) => RestoreFromTray());
         trayMenu.Items.Add("退出", null, (_, _) => { _allowClose = true; Application.Exit(); });
         _tray.ContextMenuStrip = trayMenu;
+        KeyDown += MainForm_KeyDown;
     }
 
-    private void InitChromeFromStore()
+    private bool _allowClose;
+
+    private async Task OnShownAsync()
     {
-        var themeIdx = Math.Max(0, _config.Themes.Keys.ToList().IndexOf(_store.Ui.Theme));
-        _themeBox.SelectedIndex = themeIdx;
-        var mins = _store.Ui.RefreshMinutes;
-        _refreshBox.SelectedIndex = mins switch { 15 => 1, 30 => 2, 60 => 3, 1440 => 4, _ => 0 };
-        _showHidden.Checked = _store.Ui.ShowArchived;
+        InitChromeFromStore();
+        await EnsureEnvironmentAsync();
+        await BootstrapAllAccountsAsync();
+        ReloadSidebar();
+        ApplyTheme();
+        ScheduleRefreshTimer();
+        StartProfileSyncTimer();
+        if (_launch.SelfTest)
+        {
+            var manifest = _launch.QaManifest ?? Path.Combine(_paths.Root, "self-test-results.json");
+            var code = await new SelfTestRunner(this, _paths, manifest, _launch).RunAsync();
+            _allowClose = true;
+            ShutdownReceiptWriter.Write(_paths, _shutdownNonce);
+            Close();
+            Environment.ExitCode = code;
+        }
     }
 
     private void BuildLayout()
     {
-        _sidebar.Columns.Add("账号", 220);
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 36, AutoSize = true };
+        _sidebar.SmallImageList = _avatarImages;
+        _sidebar.Columns.Add("", SidebarCompactWidth);
+        _sidebar.Columns.Add("账号", 180);
+        var titleBar = new Panel { Dock = DockStyle.Top, Height = 36 };
+        var title = new Label { Text = Text, AutoSize = true, Padding = new Padding(8, 8, 0, 0) };
         _platformFilter.Items.Add("全部");
-        foreach (var (id, def) in _config.Platforms.OrderBy(p => p.Key)) _platformFilter.Items.Add(def.Label);
-        _platformFilter.SelectedIndex = 0;
-        _platformFilter.SelectedIndexChanged += (_, _) => { _store.SetPlatformView(SelectedPlatformId()); ReloadSidebar(); };
-        foreach (var (id, def) in _config.Themes.OrderBy(t => t.Key)) _themeBox.Items.Add(def.Label);
+        foreach (var (_, label) in _platformsOrdered) _platformFilter.Items.Add(label);
+        var addBtn = new Button { Text = "+", Width = 32 };
+        addBtn.Click += (_, _) => _ = AddAccountAsync();
+        titleBar.Controls.Add(addBtn);
+        titleBar.Controls.Add(_platformFilter);
+        titleBar.Controls.Add(title);
+        foreach (var (_, label) in _themesOrdered) _themeBox.Items.Add(label);
         _themeBox.SelectedIndexChanged += (_, _) =>
         {
-            var themeId = _config.Themes.Keys.ElementAt(Math.Max(0, _themeBox.SelectedIndex));
-            _store.SetTheme(themeId);
+            if (_themeBox.SelectedIndex < 0) return;
+            _store.SetTheme(_themesOrdered[_themeBox.SelectedIndex].Id);
             ApplyTheme();
         };
-        foreach (var (m, label) in new[] { (0, "刷新关"), (15, "15分"), (30, "30分"), (60, "60分"), (1440, "24时") })
-            _refreshBox.Items.Add(label);
-        _refreshBox.SelectedIndex = 0;
+        foreach (var label in new[] { "刷新关", "15分", "30分", "60分", "24时" }) _refreshBox.Items.Add(label);
         _refreshBox.SelectedIndexChanged += (_, _) =>
         {
             var mins = new[] { 0, 15, 30, 60, 1440 }[Math.Max(0, _refreshBox.SelectedIndex)];
@@ -113,39 +119,58 @@ public sealed class MainForm : Form
             ScheduleRefreshTimer();
         };
         _showHidden.CheckedChanged += (_, _) => { _store.SetShowArchived(_showHidden.Checked); ReloadSidebar(); };
-        var addBtn = new Button { Text = "添加" };
-        addBtn.Click += (_, _) => AddAccount();
-        top.Controls.AddRange(new Control[] { _platformFilter, addBtn, _showHidden, _themeBox, _refreshBox });
-        var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 36 };
-        var refreshBtn = new Button { Text = "刷新" };
+        _platformFilter.SelectedIndexChanged += (_, _) => { _store.SetPlatformView(CurrentPlatformView()); ReloadSidebar(); };
+        var sideHeader = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34, WrapContents = false };
+        sideHeader.Controls.AddRange(new Control[] { _themeBox, _refreshBox, _showHidden });
+        var refreshBtn = new Button { Text = "刷新", Width = 48, Height = 24 };
         refreshBtn.Click += (_, _) => RefreshAllOpen();
-        var moreBtn = new Button { Text = "更多" };
+        var moreBtn = new Button { Text = "更多", Width = 48, Height = 24 };
         moreBtn.Click += (_, e) => ShowMoreMenu(moreBtn);
-        footer.Controls.Add(refreshBtn);
-        footer.Controls.Add(moreBtn);
-        var split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = _store.Ui.SidebarCollapsed ? 72 : 240 };
-        split.Panel1.Controls.Add(_sidebar);
-        split.Panel2.Controls.Add(_webHost);
-        split.Panel2.Controls.Add(_tabs);
-        split.Panel2.Controls.Add(_overlay);
+        var sideFooter = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 30, WrapContents = false };
+        sideFooter.Controls.Add(refreshBtn);
+        sideFooter.Controls.Add(moreBtn);
+        var sidePanel = new Panel { Dock = DockStyle.Fill };
+        sidePanel.Controls.Add(_sidebar);
+        sidePanel.Controls.Add(sideFooter);
+        sidePanel.Controls.Add(sideHeader);
+        _split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth + 8 : 220 };
+        _split.Panel1.Controls.Add(sidePanel);
+        _split.Panel2.Controls.Add(_webHost);
+        _split.Panel2.Controls.Add(_tabs);
+        _split.Panel2.Controls.Add(_overlay);
         _overlay.Visible = false;
         _overlay.BringToFront();
-        Controls.Add(split);
-        Controls.Add(footer);
-        Controls.Add(top);
-        _sidebar.MouseDoubleClick += (_, _) => EditSelected();
+        Controls.Add(_split);
+        Controls.Add(titleBar);
+        _sidebar.MouseDoubleClick += (_, _) => _ = EditSelectedAsync();
         _sidebar.MouseUp += SidebarMouseUp;
         _sidebar.SelectedIndexChanged += (_, _) =>
         {
-            if (_sidebar.SelectedItems.Count == 0) return;
-            SelectAccount((Guid)_sidebar.SelectedItems[0].Tag);
+            if (_suppressSidebar || _sidebar.SelectedItems.Count == 0) return;
+            _ = SelectAccountAsync((Guid)_sidebar.SelectedItems[0].Tag, fromSidebar: true);
         };
+        _tabs.SelectedIndexChanged += (_, _) =>
+        {
+            if (_selected == null || !_sessions.TryGetValue(_selected.Value, out var session)) return;
+            var tabs = session.TabSnapshots(_store.Get(_selected.Value).Platform ?? "coze");
+            if (_tabs.SelectedIndex >= 0 && _tabs.SelectedIndex < tabs.Count)
+                session.ActivateTab(tabs[_tabs.SelectedIndex]["id"]!.ToString()!);
+        };
+        _tabs.MouseUp += TabsContextMenu;
     }
 
-    private string SelectedPlatformId()
+    private string CurrentPlatformView() =>
+        _platformFilter.SelectedIndex <= 0 ? "all" : _platformsOrdered[_platformFilter.SelectedIndex - 1].Id;
+
+    private void InitChromeFromStore()
     {
-        if (_platformFilter.SelectedIndex <= 0) return "all";
-        return _config.Platforms.Keys.OrderBy(k => k).ElementAt(_platformFilter.SelectedIndex - 1);
+        _suppressSidebar = true;
+        _platformFilter.SelectedIndex = UiCatalog.IndexOfPlatform(_platformsOrdered, _store.Ui.PlatformView);
+        _themeBox.SelectedIndex = UiCatalog.IndexOfTheme(_themesOrdered, _store.Ui.Theme);
+        _refreshBox.SelectedIndex = _store.Ui.RefreshMinutes switch { 15 => 1, 30 => 2, 60 => 3, 1440 => 4, _ => 0 };
+        _showHidden.Checked = _store.Ui.ShowArchived;
+        if (_split != null) _split.SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth + 8 : 220;
+        _suppressSidebar = false;
     }
 
     private async Task EnsureEnvironmentAsync()
@@ -155,6 +180,7 @@ public sealed class MainForm : Form
 
     private async Task BootstrapAllAccountsAsync()
     {
+        if (_launch.SelfTest && _launch.SelfTestPhase <= 1) EnsureSelfTestPlatformMix();
         var startup = _store.StartupSelection();
         _selected = startup?.accountId ?? _store.OrderedAccounts().FirstOrDefault(a => !a.Archived)?.Id;
         foreach (var account in _store.OrderedAccounts().Where(a => !a.Archived && !_store.IsPaused(a.Id)))
@@ -166,13 +192,33 @@ public sealed class MainForm : Form
             var saved = _store.Ui.WebResume.FirstOrDefault(w => w.AccountId == account.Id);
             if (saved != null && saved.Tabs.Count > 0)
                 await session.RestoreAsync(saved, () => HomeUrl(platform, account.Id));
-            else if (account.Id == startup?.accountId)
+            else if (account.Id == startup?.accountId && !_launch.Synthetic)
                 await session.EnsurePrimaryAsync(startup?.url ?? home);
             else
                 await session.EnsurePrimaryAsync(home);
         }
-        if (_selected != null) SelectAccount(_selected.Value);
+        if (_selected != null) await SelectAccountAsync(_selected.Value, fromSidebar: false);
     }
+
+    private void EnsureSelfTestPlatformMix()
+    {
+        var ids = _platformsOrdered.Select(p => p.Id).Take(5).ToList();
+        for (var i = 0; i < Math.Min(_store.Accounts.Count, ids.Count); i++)
+            _store.SetPlatform(_store.Accounts[i].Id, ids[i]);
+        while (_store.Accounts.Count < 7 && _platformsOrdered.Count > 0)
+        {
+            var plat = _platformsOrdered[_store.Accounts.Count % _platformsOrdered.Count].Id;
+            _store.Add($"合成 {_store.Accounts.Count + 1}", "", true, plat);
+        }
+        if (_store.Accounts.Count >= 7)
+        {
+            var dup = _store.Accounts[4].Platform ?? "coze";
+            _store.SetPlatform(_store.Accounts[5].Id, dup);
+            _store.SetPlatform(_store.Accounts[6].Id, dup);
+        }
+    }
+
+    private string? FixtureOrigin => _fixture?.BaseUrl;
 
     private string HomeUrl(string platform, Guid accountId) =>
         _launch.Synthetic && _fixture != null ? _fixture.HomeUrl(platform, accountId) : _config.Platforms[platform].Home;
@@ -180,36 +226,65 @@ public sealed class MainForm : Form
     private AccountWebSession SessionFor(AccountRecord account)
     {
         if (_sessions.TryGetValue(account.Id, out var s)) return s;
-        s = new AccountWebSession(account.Id, account.Platform ?? "coze", _environment!, _launch.Synthetic);
+        s = new AccountWebSession(account.Id, account.Platform ?? "coze", _environment!, _launch.Synthetic, FixtureOrigin, _fileChooser, this);
         s.AttachHost(_webHost);
         _sessions[account.Id] = s;
         return s;
     }
 
-    private void SelectAccount(Guid id)
+    public async Task SelectAccountAsync(Guid id, bool fromSidebar)
     {
+        var targetAccount = _store.Get(id);
+        await SessionFor(targetAccount).EnsurePrimaryAsync(HomeUrl(targetAccount.Platform ?? "coze", id));
         if (_store.IsPaused(id))
         {
             _store.SetPaused(id, false);
             var account = _store.Get(id);
-            SessionFor(account).OpenTab(HomeUrl(account.Platform ?? "coze", id));
+            var session = SessionFor(account);
+            await session.EnsurePrimaryAsync(HomeUrl(account.Platform ?? "coze", id));
         }
         _selected = id;
         foreach (var (aid, session) in _sessions) session.SetSelected(aid == id);
-        _store.SetResume(id, SessionFor(_store.Get(id)).ActiveView?.Source?.ToString());
-        ReloadSidebar();
-        LayoutTabs();
+        var current = SessionFor(_store.Get(id));
+        await current.WaitForPageReadyAsync(TimeSpan.FromSeconds(30));
+        _store.SetResume(id, current.ActiveView?.Source?.ToString());
+        if (!fromSidebar) ReloadSidebar();
+        else LayoutTabs();
     }
 
     private void ReloadSidebar()
     {
+        _suppressSidebar = true;
         _sidebar.Items.Clear();
+        _avatarImages.Images.Clear();
         foreach (var account in _store.OrderedAccounts().Where(Visible))
         {
             var num = _store.AccountNumber(account.Id);
-            var item = new ListViewItem(_store.Ui.SidebarCollapsed ? $"#{num}" : $"#{num} {account.DisplayName}") { Tag = account.Id };
+            var img = ResolveAvatarBitmap(account);
+            _avatarImages.Images.Add(img);
+            var label = _store.Ui.SidebarCollapsed ? $"#{num}" : $"#{num} {account.DisplayName}";
+            var item = new ListViewItem("", _avatarImages.Images.Count - 1) { Tag = account.Id };
+            item.SubItems.Add(label);
+            if (account.Id == _selected) item.Selected = true;
             _sidebar.Items.Add(item);
         }
+        if (_split != null)
+        {
+            _sidebar.Columns[0].Width = _store.Ui.SidebarCollapsed ? SidebarCompactWidth : 36;
+            _sidebar.Columns[1].Width = _store.Ui.SidebarCollapsed ? 0 : 180;
+        }
+        _suppressSidebar = false;
+    }
+
+    private Bitmap ResolveAvatarBitmap(AccountRecord account)
+    {
+        var custom = Path.Combine(AvatarImageHelper.AvatarsDirectory(_paths.Root), account.Id.ToString("D") + ".png");
+        if (account.AvatarMode == "custom" && File.Exists(custom))
+        {
+            using var img = Image.FromFile(custom);
+            return AvatarImageHelper.CropScaleSquare(img, 32);
+        }
+        return AvatarImageHelper.PlatformGlyph(account.Platform ?? "coze", 32);
     }
 
     private bool Visible(AccountRecord a) =>
@@ -220,21 +295,34 @@ public sealed class MainForm : Form
         _tabs.TabPages.Clear();
         if (_selected == null || !_sessions.TryGetValue(_selected.Value, out var session)) return;
         var snaps = session.TabSnapshots(_store.Get(_selected.Value).Platform ?? "coze");
-        foreach (var snap in snaps)
+        for (var i = 0; i < snaps.Count; i++)
         {
-            var page = new TabPage($"页{_tabs.TabPages.Count + 1}");
+            var page = new TabPage($"页{i + 1}");
             _tabs.TabPages.Add(page);
+            if (snaps[i].GetValueOrDefault("active") is true) _tabs.SelectedIndex = i;
         }
     }
 
-    private Dictionary<string, object?> DispatchOnUi(Dictionary<string, object?> request)
+    private Task<Dictionary<string, object?>> DispatchOnUi(Dictionary<string, object?> request)
     {
-        if (InvokeRequired) return (Dictionary<string, object?>)Invoke(() => DispatchOnUi(request))!;
-        return HandleControl(request);
+        var completion = new TaskCompletionSource<Dictionary<string, object?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (IsDisposed || !IsHandleCreated) { completion.SetException(new InvalidOperationException("界面未就绪")); return completion.Task; }
+        BeginInvoke(new Action(async () =>
+        {
+            try { completion.SetResult(await HandleControlAsync(request)); }
+            catch (Exception error) { completion.SetException(error); }
+        }));
+        return completion.Task;
     }
 
-    private Dictionary<string, object?> HandleControl(Dictionary<string, object?> request)
+    private static readonly HashSet<string> AllowedControlKeys = new(StringComparer.Ordinal)
+        { "v", "requestId", "command", "auth", "account", "url", "collapsed" };
+
+    private async Task<Dictionary<string, object?>> HandleControlAsync(Dictionary<string, object?> request)
     {
+        foreach (var key in request.Keys)
+            if (!AllowedControlKeys.Contains(key))
+                throw new ControlException("INVALID_REQUEST", $"未知字段: {key}");
         var command = request["command"]?.ToString() ?? "";
         if (!new[] { "status", "accounts" }.Contains(command) && _busy)
             throw new ControlException("UI_BUSY", "请先保存或取消正在打开的编辑/确认窗口。");
@@ -242,42 +330,43 @@ public sealed class MainForm : Form
         var homes = _config.Platforms.ToDictionary(p => p.Key, p => _launch.Synthetic && _fixture != null ? _fixture.BaseUrl : p.Value.Home);
         return command switch
         {
-            "switch" => MutateSwitch(request["account"]?.ToString()),
-            "open" => MutateOpen(request, homes),
-            "open-all" => MutateOpenAll(homes),
+            "switch" => await MutateSwitchAsync(request["account"]?.ToString()),
+            "open" => await MutateOpenAsync(request, homes),
+            "open-all" => await MutateOpenAllAsync(),
             "sidebar" => MutateSidebar(request),
             "status" => Snapshot(),
             _ => throw new ControlException("UNSUPPORTED_COMMAND", "不支持该控制命令。")
         };
     }
 
-    private Dictionary<string, object?> MutateSwitch(string? selector)
+    private async Task<Dictionary<string, object?>> MutateSwitchAsync(string? selector)
     {
         var account = AccountResolver.Resolve(_store, selector, _selected);
         if (account.Archived) throw new ControlException("ACCOUNT_ARCHIVED", "该账号已停用");
-        SelectAccount(account.Id);
+        await SelectAccountAsync(account.Id, fromSidebar: false);
         WindowState = FormWindowState.Normal;
         Show();
         return Snapshot();
     }
 
-    private Dictionary<string, object?> MutateOpen(Dictionary<string, object?> request, Dictionary<string, string> homes)
+    private async Task<Dictionary<string, object?>> MutateOpenAsync(Dictionary<string, object?> request, Dictionary<string, string> homes)
     {
         var account = AccountResolver.Resolve(_store, request.GetValueOrDefault("account")?.ToString(), _selected);
+        if (account.Archived) throw new ControlException("ACCOUNT_ARCHIVED", "该账号已停用");
         var url = request["url"]?.ToString() ?? throw new ControlException("INVALID_REQUEST", "缺少 url");
         if (_launch.Synthetic) throw new ControlException("INVALID_URL", "合成模式请使用 fixture URL");
         var normalized = URLPolicy.AccountPageURL(url, account.Platform ?? "coze", homes);
-        SessionFor(account).OpenTab(normalized);
-        SelectAccount(account.Id);
+        await SessionFor(account).OpenTabAsyncDefer(normalized);
+        await SelectAccountAsync(account.Id, fromSidebar: false);
         return Snapshot();
     }
 
-    private Dictionary<string, object?> MutateOpenAll(Dictionary<string, string> homes)
+    private async Task<Dictionary<string, object?>> MutateOpenAllAsync()
     {
         foreach (var account in _store.OrderedAccounts().Where(a => !a.Archived && !_store.IsPaused(a.Id)))
         {
             var platform = account.Platform ?? "coze";
-            SessionFor(account).OpenTab(HomeUrl(platform, account.Id));
+            await SessionFor(account).EnsurePrimaryAsync(HomeUrl(platform, account.Id));
         }
         return Snapshot();
     }
@@ -286,6 +375,7 @@ public sealed class MainForm : Form
     {
         var collapsed = bool.Parse(request["collapsed"]?.ToString() ?? "false");
         _store.SetSidebarCollapsed(collapsed);
+        if (_split != null) _split.SplitterDistance = collapsed ? SidebarCompactWidth + 8 : 220;
         ReloadSidebar();
         return Snapshot();
     }
@@ -297,8 +387,10 @@ public sealed class MainForm : Form
         ["endpointVersion"] = NativeMetadata.IpcEndpointVersion,
         ["selected"] = _selected?.ToString() ?? "",
         ["sidebarCollapsed"] = _store.Ui.SidebarCollapsed,
+        ["busy"] = _busy,
         ["accounts"] = SnapshotAccounts(),
-        ["pages"] = SnapshotPages()
+        ["pages"] = SnapshotPages(),
+        ["qa"] = _launch.Synthetic ? QaBenchStatusJson() : null
     };
 
     private List<Dictionary<string, object?>> SnapshotAccounts() =>
@@ -313,6 +405,7 @@ public sealed class MainForm : Form
             ["running"] = _sessions.TryGetValue(a.Id, out var s) && s.IsRunning,
             ["paused"] = _store.IsPaused(a.Id),
             ["loading"] = _sessions.TryGetValue(a.Id, out var s2) && s2.IsLoading,
+            ["pageReady"] = _sessions.TryGetValue(a.Id, out var s3) && s3.IsPageReady,
             ["crashed"] = false,
             ["error"] = null
         }).ToList();
@@ -323,37 +416,55 @@ public sealed class MainForm : Form
         return session.TabSnapshots(_store.Get(_selected.Value).Platform ?? "coze");
     }
 
-    public bool AllNonHiddenRunning()
+    public async Task<bool> WaitAllPagesReadyAsync(TimeSpan timeout)
     {
-        var open = _store.OrderedAccounts().Where(a => !a.Archived && !_store.IsPaused(a.Id));
-        return open.All(a => _sessions.TryGetValue(a.Id, out var s) && s.IsRunning);
-    }
-
-    public async Task<bool> VerifyIsolationAsync()
-    {
-        foreach (var account in _store.Accounts.Take(5))
+        var accounts = _store.OrderedAccounts().Where(a => !a.Archived && !_store.IsPaused(a.Id)).ToList();
+        foreach (var account in accounts)
         {
-            if (!_sessions.TryGetValue(account.Id, out var session)) continue;
-            var platform = account.Platform ?? "coze";
-            var key = $"native-compare.{platform}.{account.Id:D}";
-            var val = await session.ReadStorageKeyAsync(key);
-            if (val != account.Id.ToString()) return false;
+            if (!_sessions.TryGetValue(account.Id, out var session))
+                return false;
+            await session.WaitForPageReadyAsync(timeout);
+            if (!session.IsPageReady) return false;
         }
         return true;
     }
 
+    public async Task<(bool Ok, string Detail)> VerifyIsolationStrictAsync()
+    {
+        var accounts = _store.OrderedAccounts().Where(a => !a.Archived && !_store.IsPaused(a.Id)).Take(7).ToList();
+        var parts = new List<string>();
+        foreach (var account in accounts)
+        {
+            if (!_sessions.TryGetValue(account.Id, out var session))
+                return (false, $"missing_session:{account.Id}");
+            var platform = account.Platform ?? "coze";
+            var key = $"native-compare.{platform}.{account.Id:D}";
+            var storage = await session.ReadStorageKeyAsync(key);
+            var cookie = await session.ReadCookieMarkerAsync();
+            if (storage != account.Id.ToString()) return (false, $"storage:{account.Id}:{storage}");
+            if (cookie != account.Id.ToString()) return (false, $"cookie:{account.Id}:{cookie}");
+            parts.Add(account.Id.ToString()[..8]);
+        }
+        return (true, string.Join(",", parts));
+    }
+
     public string QaBenchStatusJson()
     {
+        var metrics = _sessions.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value.Qa);
+        List<object>? processes = null;
         try
         {
-            var pids = _sessions.Values
-                .Select(s => s.ActiveView?.CoreWebView2?.BrowserProcessId)
-                .Where(p => p is > 0)
-                .Distinct()
-                .ToList();
-            return JsonSerializer.Serialize(new { qaOnly = true, browserProcessIds = pids, loadedSessions = _sessions.Count(s => s.Value.IsRunning) });
+            var t = typeof(CoreWebView2Environment).GetMethod("GetProcessInfos", Type.EmptyTypes);
+            if (t?.Invoke(null, null) is System.Collections.IEnumerable infos)
+                processes = infos.Cast<object>().Select(p =>
+                {
+                    var pid = p.GetType().GetProperty("ProcessId")?.GetValue(p);
+                    var kind = p.GetType().GetProperty("Kind")?.GetValue(p)?.ToString();
+                    return (object)new { ProcessId = pid, kind };
+                }).ToList();
         }
-        catch { return "{}"; }
+        catch { /* optional */ }
+        return JsonSerializer.Serialize(new { qaOnly = true, processes, accounts = metrics });
     }
 
     private void SetBusy(bool busy)
@@ -379,11 +490,40 @@ public sealed class MainForm : Form
         _refreshTimer.Start();
     }
 
+    private void StartProfileSyncTimer()
+    {
+        _profileTimer = new System.Windows.Forms.Timer { Interval = 20_000 };
+        _profileTimer.Tick += async (_, _) =>
+        {
+            if (_busy || !_launch.Synthetic || _fixture == null) return;
+            foreach (var account in _store.OrderedAccounts().Where(a => !a.Archived))
+            {
+                if (!_sessions.TryGetValue(account.Id, out var session)) continue;
+                if (!account.UseProfileName && account.AvatarMode != "sync") continue;
+                var platform = account.Platform ?? "coze";
+                var script = _config.ProfileScripts.GetValueOrDefault(platform, "document.title");
+                try
+                {
+                    var view = session.ActiveView;
+                    if (view?.CoreWebView2 == null) continue;
+                    var name = await view.CoreWebView2.ExecuteScriptAsync(
+                        $"(function(){{var el=document.querySelector('#profile-name');return el?el.textContent:'';}})()");
+                    var clean = name.Trim('"');
+                    if (!string.IsNullOrWhiteSpace(clean)) _store.Profile(account.Id, clean, "");
+                }
+                catch { /* partial sync ok */ }
+            }
+            ReloadSidebar();
+        };
+        _profileTimer.Start();
+    }
+
     private void ApplyTheme()
     {
         var theme = _config.Themes.GetValueOrDefault(_store.Ui.Theme) ?? _config.Themes["classic"];
         BackColor = ColorFromHex(theme.Colors.GetValueOrDefault("surface", "#ffffff"));
         _sidebar.BackColor = ColorFromHex(theme.Colors.GetValueOrDefault("sidebar", "#f7f7f5"));
+        foreach (var session in _sessions.Values) session.SetPreferredColorScheme(theme.Scheme);
     }
 
     private static Color ColorFromHex(string hex)
@@ -392,109 +532,195 @@ public sealed class MainForm : Form
         return Color.FromArgb((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
     }
 
-    private void AddAccount()
+    private async Task AddAccountAsync()
     {
         SetBusy(true);
-        using var dlg = new Form { Text = "添加账号", Width = 360, Height = 200, StartPosition = FormStartPosition.CenterParent };
-        var name = new TextBox { Text = "新账号", Dock = DockStyle.Top };
-        var platform = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
-        foreach (var (id, def) in _config.Platforms) platform.Items.Add(def.Label);
-        platform.SelectedIndex = 0;
-        dlg.Controls.Add(platform);
-        dlg.Controls.Add(name);
-        if (dlg.ShowDialog(this) == DialogResult.OK)
+        try
         {
-            var pid = _config.Platforms.Keys.ElementAt(platform.SelectedIndex);
-            var record = _store.Add(name.Text, "", true, pid);
-            SessionFor(record).OpenTab(HomeUrl(pid, record.Id));
-            SelectAccount(record.Id);
-            ReloadSidebar();
+            using var dlg = new AccountEditorDialog(_config, _paths, null, isAdd: true);
+            if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Result == null) return;
+            var r = dlg.Result;
+            AccountRecord record;
+            try
+            {
+                record = _store.Add(r.Name, r.Note, r.UseProfileName, r.Platform);
+                if (r.AvatarMode == "custom" && r.PickedImagePath != null)
+                {
+                    AvatarImageHelper.SaveSquarePng(_paths.Root, record.Id, r.PickedImagePath);
+                    _store.Edit(record.Id, r.Name, r.Note, r.UseProfileName, "custom", record.Id.ToString("D") + ".png");
+                }
+                else _store.Edit(record.Id, r.Name, r.Note, r.UseProfileName, r.AvatarMode, null);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "保存失败：" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            var session = SessionFor(record);
+            await session.EnsurePrimaryAsync(HomeUrl(r.Platform, record.Id));
+            await SelectAccountAsync(record.Id, fromSidebar: false);
         }
-        SetBusy(false);
+        finally { SetBusy(false); }
     }
 
-    private void EditSelected()
+    private async Task EditSelectedAsync()
     {
         if (_sidebar.SelectedItems.Count == 0) return;
         var id = (Guid)_sidebar.SelectedItems[0].Tag;
         var account = _store.Get(id);
         SetBusy(true);
-        using var dlg = new Form { Text = "编辑账号", Width = 360, Height = 220, StartPosition = FormStartPosition.CenterParent };
-        var name = new TextBox { Text = account.Name, Dock = DockStyle.Top };
-        var note = new TextBox { Text = account.Note, Dock = DockStyle.Top };
-        var useProfile = new CheckBox { Text = "使用网页昵称", Checked = account.UseProfileName, Dock = DockStyle.Top };
-        dlg.Controls.Add(useProfile);
-        dlg.Controls.Add(note);
-        dlg.Controls.Add(name);
-        if (dlg.ShowDialog(this) == DialogResult.OK)
+        try
         {
-            _store.Edit(id, name.Text, note.Text, useProfile.Checked, null, null);
+            using var dlg = new AccountEditorDialog(_config, _paths, account, isAdd: false);
+            if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Result == null) return;
+            var r = dlg.Result;
+            try
+            {
+                if (r.PickedImagePath != null)
+                    AvatarImageHelper.SaveSquarePng(_paths.Root, id, r.PickedImagePath);
+                _store.Edit(id, r.Name, r.Note, r.UseProfileName, r.AvatarMode, r.AvatarMode == "custom" ? id.ToString("D") + ".png" : null);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "保存失败：" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
             ReloadSidebar();
         }
-        SetBusy(false);
+        finally { SetBusy(false); }
     }
 
     private void SidebarMouseUp(object? sender, MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Right) return;
         var item = _sidebar.GetItemAt(e.X, e.Y);
         if (item == null) return;
         var id = (Guid)item.Tag;
         var menu = new ContextMenuStrip();
-        menu.Items.Add("编辑", null, (_, _) => { _sidebar.SelectedItems.Clear(); item.Selected = true; EditSelected(); });
-        menu.Items.Add("暂停", null, (_, _) => { _sessions[id].Pause(); _store.SetPaused(id, true); });
-        menu.Items.Add("隐藏/恢复", null, (_, _) => { _store.ToggleArchive(id); ReloadSidebar(); });
-        menu.Items.Add("仅清除登录", null, (_, _) => ClearData(id));
-        menu.Items.Add("删除", null, (_, _) => DeleteAccount(id));
-        menu.Show(_sidebar, e.Location);
-    }
-
-    private void ClearData(Guid id)
-    {
-        if (MessageBox.Show("仅清除该账号登录资料？其它账号不受影响。", "确认", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
-        SetBusy(true);
-        try
+        if (e.Button == MouseButtons.Right)
         {
-            _sessions[id].ClearProfileAsync().GetAwaiter().GetResult();
-            var account = _store.Get(id);
-            SessionFor(account).EnsurePrimaryAsync(HomeUrl(account.Platform ?? "coze", id)).GetAwaiter().GetResult();
+            menu.Items.Add("编辑", null, (_, _) => { item.Selected = true; _ = EditSelectedAsync(); });
+            menu.Items.Add("上移", null, (_, _) => { _store.MoveSidebarAccount(id, "up", _store.Ui.ShowArchived, _selected); ReloadSidebar(); });
+            menu.Items.Add("下移", null, (_, _) => { _store.MoveSidebarAccount(id, "down", _store.Ui.ShowArchived, _selected); ReloadSidebar(); });
+            menu.Items.Add("同步资料", null, (_, _) => _ = SyncProfileOnceAsync(id));
+            menu.Items.Add("暂停", null, (_, _) => { PauseAccount(id); });
+            menu.Items.Add("隐藏/恢复", null, (_, _) => { _store.ToggleArchive(id); ReloadSidebar(); });
+            menu.Items.Add("仅清除登录", null, (_, _) => _ = ClearDataAsync(id));
+            menu.Items.Add("删除", null, (_, _) => _ = DeleteAccountAsync(id));
+            menu.Show(_sidebar, e.Location);
         }
-        catch (Exception ex) { MessageBox.Show(ex.Message); }
-        SetBusy(false);
     }
 
-    private void DeleteAccount(Guid id)
+    private void TabsContextMenu(object? sender, MouseEventArgs e)
     {
+        if (e.Button != MouseButtons.Right || _selected == null) return;
+        var idx = _tabs.SelectedIndex;
+        if (idx < 0) return;
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("关闭标签", null, (_, _) =>
+        {
+            var snaps = _sessions[_selected.Value].TabSnapshots(_store.Get(_selected.Value).Platform ?? "coze");
+            if (idx < snaps.Count) _sessions[_selected.Value].CloseTab(snaps[idx]["id"]!.ToString()!);
+            LayoutTabs();
+        });
+        menu.Show(_tabs, e.Location);
+    }
+
+    private void PauseAccount(Guid id)
+    {
+        if (_sessions.TryGetValue(id, out var session))
+        {
+            var resume = session.ExportResume();
+            var list = _store.Ui.WebResume.Where(w => w.AccountId != id).ToList();
+            list.Add(resume);
+            _store.SaveWebResume(list);
+            session.Pause();
+        }
+        _store.SetPaused(id, true);
+    }
+
+    private async Task SyncProfileOnceAsync(Guid id)
+    {
+        if (_fixture == null) return;
         var account = _store.Get(id);
-        if (MessageBox.Show($"删除 #{_store.AccountNumber(id)} {account.Name}？", "确认", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+        var platform = account.Platform ?? "coze";
+        if (!_sessions.TryGetValue(account.Id, out var session)) return;
+        await session.EnsurePrimaryAsync(_fixture.ProfileUrl(platform));
+        var view = session.ActiveView;
+        if (view?.CoreWebView2 == null) return;
+        var name = await view.CoreWebView2.ExecuteScriptAsync(
+            "(function(){var el=document.querySelector('#profile-name');return el?el.textContent:'';})()");
+        var clean = name.Trim('"');
+        if (!string.IsNullOrWhiteSpace(clean)) _store.Profile(id, clean, "");
+        ReloadSidebar();
+    }
+
+    private async Task ClearDataAsync(Guid id)
+    {
         SetBusy(true);
         try
         {
-            _sessions[id].ClearProfileAsync().GetAwaiter().GetResult();
+            if (MessageBox.Show(this, "仅清除该账号登录资料？其它账号不受影响。", "确认", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+                return;
+            if (!_sessions.TryGetValue(id, out var session)) throw new InvalidOperationException("会话不存在");
+            await session.ClearProfileAsync();
+            var account = _store.Get(id);
+            await SessionFor(account).EnsurePrimaryAsync(HomeUrl(account.Platform ?? "coze", id));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally { SetBusy(false); }
+    }
+
+    private async Task DeleteAccountAsync(Guid id)
+    {
+        SetBusy(true);
+        try
+        {
+            var account = _store.Get(id);
+            if (MessageBox.Show(this, $"删除 #{_store.AccountNumber(id)} {account.Name}？", "确认", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
+                return;
+            if (!_sessions.TryGetValue(id, out var session)) throw new InvalidOperationException("会话不存在");
+            await session.ClearProfileAsync();
             _sessions.Remove(id);
             _store.Remove(id);
-            ReloadSidebar();
+            if (_selected == id) _selected = _store.OrderedAccounts().FirstOrDefault(a => !a.Archived)?.Id;
+            if (_selected != null) await SelectAccountAsync(_selected.Value, fromSidebar: false);
+            else ReloadSidebar();
         }
-        catch (Exception ex) { MessageBox.Show("清除失败，条目保留：" + ex.Message); }
-        SetBusy(false);
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "清除失败，条目保留：" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally { SetBusy(false); }
     }
 
     private void ShowMoreMenu(Control anchor)
     {
         var menu = new ContextMenuStrip();
-        menu.Items.Add("帮助", null, (_, _) => new HelpForm().ShowDialog(this));
-        menu.Items.Add("检查更新", null, (_, _) =>
-        {
-            MessageBox.Show(UpdateVerifier.FeedPublished() ? "原生通道已配置，helper 负责安装/回退。" : "原生更新尚未发布。");
-        });
-        var uni = menu.Items.Add("统一登录（敬请期待）");
-        uni.Enabled = false;
+        menu.Items.Add("帮助", null, (_, _) => { SetBusy(true); try { new HelpForm().ShowDialog(this); } finally { SetBusy(false); } });
+        menu.Items.Add("检查更新", null, (_, _) => MessageBox.Show(UpdateVerifier.FeedPublished() ? "原生通道已配置。" : "原生更新尚未发布。"));
         menu.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    private void MainForm_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_busy || _selected == null || !_sessions.TryGetValue(_selected.Value, out var session)) return;
+        var v = session.ActiveView?.CoreWebView2;
+        if (v == null) return;
+        if (e.Control && e.KeyCode == Keys.R) { v.Reload(); e.Handled = true; }
+        if (e.Control && e.KeyCode == Keys.Left) { v.GoBack(); e.Handled = true; }
+        if (e.Control && e.KeyCode == Keys.Right) { v.GoForward(); e.Handled = true; }
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (_allowClose) return;
+        if (_allowClose) {
+            try { PersistState(); ShutdownReceiptWriter.Write(_paths, _shutdownNonce); }
+            catch (Exception error) { e.Cancel = true; MessageBox.Show(this, error.Message, "退出保存未完成"); }
+            return;
+        }
         if (e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
@@ -512,14 +738,12 @@ public sealed class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        PersistState();
-        ShutdownReceiptWriter.Write(_paths, _shutdownNonce);
         base.OnFormClosed(e);
     }
 
     private void PersistState()
     {
-        var states = _sessions.Select(kv => kv.Value.ExportResume()).ToList();
+        var states = _sessions.Values.Where(s => !s.IsPaused).Select(s => s.ExportResume()).ToList();
         _store.SaveWebResume(states);
     }
 
@@ -530,6 +754,7 @@ public sealed class MainForm : Form
             _control.Dispose();
             _fixture?.Dispose();
             _tray.Dispose();
+            _avatarImages.Dispose();
         }
         base.Dispose(disposing);
     }

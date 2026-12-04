@@ -132,7 +132,7 @@ final class AppRuntime: BrowserControlState {
     }
 
     func setSidebarCollapsed(_ collapsed: Bool) {
-        do { try store.setSidebarCollapsed(collapsed) } catch { windowController?.presentError(error) }
+        do { try store.setSidebarCollapsed(collapsed) } catch { windowController?.showError(error) }
         windowController?.applySidebarLayout()
     }
 

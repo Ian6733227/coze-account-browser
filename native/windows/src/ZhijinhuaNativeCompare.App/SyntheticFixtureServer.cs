@@ -5,14 +5,16 @@ namespace Zhijinhua.NativeCompare.App;
 
 internal sealed class SyntheticFixtureServer : IDisposable
 {
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener? _listener;
+    private readonly bool _owned;
     private CancellationTokenSource? _cts;
 
-    public string BaseUrl { get; private set; } = "";
+    public string BaseUrl { get; }
 
-    public void Start()
+    public SyntheticFixtureServer()
     {
-        var prefix = "http://127.0.0.1:0/";
+        _owned = true;
+        _listener = new HttpListener();
         _listener.Prefixes.Add("http://127.0.0.1:49201/");
         try { _listener.Start(); }
         catch
@@ -22,16 +24,35 @@ internal sealed class SyntheticFixtureServer : IDisposable
             _listener.Start();
         }
         BaseUrl = _listener.Prefixes.First().TrimEnd('/');
+    }
+
+    public SyntheticFixtureServer(string baseUrl, bool owned)
+    {
+        BaseUrl = baseUrl.TrimEnd('/');
+        _owned = owned;
+        _listener = owned ? new HttpListener() : null;
+        if (_listener != null)
+        {
+            _listener.Prefixes.Add(BaseUrl + "/");
+            _listener.Start();
+        }
+    }
+
+    public void Start()
+    {
+        if (!_owned || _listener == null || _cts != null) return;
         _cts = new CancellationTokenSource();
         _ = Task.Run(() => Loop(_cts.Token));
     }
 
     public string HomeUrl(string platform, Guid accountId) =>
-        $"{BaseUrl}/fixture/home?platform={Uri.EscapeDataString(platform)}&account={accountId:D}";
+        $"{BaseUrl}/fixture/home?platform={Uri.EscapeDataString(platform)}&account={accountId:D}&persist=1";
+
+    public string ProfileUrl(string platform) => $"{BaseUrl}/fixture/profile/{Uri.EscapeDataString(platform)}";
 
     private async Task Loop(CancellationToken token)
     {
-        while (!token.IsCancellationRequested)
+        while (!token.IsCancellationRequested && _listener != null)
         {
             try
             {
@@ -61,7 +82,12 @@ internal sealed class SyntheticFixtureServer : IDisposable
         else if (path.StartsWith("/fixture/profile/", StringComparison.Ordinal))
         {
             var platform = path.Split('/').LastOrDefault() ?? "coze";
-            WriteHtml(ctx, $"<html><body><span id='n'>合成-{platform}</span></body></html>");
+            WriteHtml(ctx, $"<html><body><span id='profile-name'>合成-{platform}</span></body></html>");
+        }
+        else if (path.StartsWith("/fixture/upload", StringComparison.Ordinal) && ctx.Request.HttpMethod == "POST")
+        {
+            ctx.Response.StatusCode = 200;
+            WriteHtml(ctx, "{\"ok\":true}");
         }
         else
         {
@@ -80,6 +106,6 @@ internal sealed class SyntheticFixtureServer : IDisposable
     public void Dispose()
     {
         _cts?.Cancel();
-        _listener.Close();
+        _listener?.Close();
     }
 }

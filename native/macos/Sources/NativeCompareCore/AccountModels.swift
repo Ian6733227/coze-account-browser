@@ -34,12 +34,14 @@ public struct TabResumeState: Codable, Equatable, Sendable {
     public var tabId: String
     public var url: String
     public var primary: Bool
+    public init(tabId: String, url: String, primary: Bool) { self.tabId = tabId; self.url = url; self.primary = primary }
 }
 
 public struct AccountWebResume: Codable, Equatable, Sendable {
     public var accountId: UUID
     public var tabs: [TabResumeState]
     public var activeTabId: String?
+    public init(accountId: UUID, tabs: [TabResumeState], activeTabId: String?) { self.accountId = accountId; self.tabs = tabs; self.activeTabId = activeTabId }
 }
 
 public struct UIState: Codable, Equatable, Sendable {

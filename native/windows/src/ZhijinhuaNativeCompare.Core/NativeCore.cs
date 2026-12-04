@@ -36,9 +36,10 @@ public sealed class SharedConfig
 
     public static SharedConfig Load()
     {
-        var identity = JsonSerializer.Deserialize<AppIdentity>(ResourceLoader.ReadText("app-identity.json"))!;
-        var platforms = JsonSerializer.Deserialize<Dictionary<string, PlatformDef>>(ResourceLoader.ReadText("platforms.json"))!;
-        var themes = JsonSerializer.Deserialize<Dictionary<string, ThemeDef>>(ResourceLoader.ReadText("themes.json"))!;
+        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        var identity = JsonSerializer.Deserialize<AppIdentity>(ResourceLoader.ReadText("app-identity.json"), options)!;
+        var platforms = JsonSerializer.Deserialize<Dictionary<string, PlatformDef>>(ResourceLoader.ReadText("platforms.json"), options)!;
+        var themes = JsonSerializer.Deserialize<Dictionary<string, ThemeDef>>(ResourceLoader.ReadText("themes.json"), options)!;
         var scripts = JsonSerializer.Deserialize<Dictionary<string, string>>(ResourceLoader.ReadText("profile-scripts.json"))!;
         return new SharedConfig { Identity = identity, Platforms = platforms, Themes = themes, ProfileScripts = scripts };
     }
@@ -282,6 +283,18 @@ public sealed class AccountStore
     }
     public void SaveWebResume(List<AccountWebResume> states) { Ui.WebResume = states; PersistUi(); }
     public void ToggleArchive(Guid id) { Get(id); var a = Accounts.First(x => x.Id == id); a.Archived = !a.Archived; Save(Accounts); }
+    public void SetPlatform(Guid id, string platform)
+    {
+        if (!_config.KnownPlatform(platform)) throw new InvalidOperationException("平台无效");
+        Get(id);
+        Accounts = Accounts.Select(a => a.Id == id ? new AccountRecord
+        {
+            Id = a.Id, Platform = platform == "coze" ? null : platform, Name = a.Name, Note = a.Note,
+            UseProfileName = a.UseProfileName, Archived = a.Archived, AvatarMode = a.AvatarMode,
+            CustomAvatar = a.CustomAvatar, Profile = a.Profile, ProfileNamePreference = a.ProfileNamePreference
+        } : a).ToList();
+        Save(Accounts);
+    }
     public AccountRecord Add(string name, string note, bool useProfileName, string platform)
     {
         if (!_config.KnownPlatform(platform)) throw new InvalidOperationException("平台无效");
@@ -431,8 +444,7 @@ public static class AccountResolver
         if (string.IsNullOrEmpty(raw) || raw.Length > 80) throw new ControlException("INVALID_ACCOUNT", "请使用账号编号、固定ID或名称。");
         if (Regex.IsMatch(raw, @"^[1-9]\d*$"))
         {
-            var n = int.Parse(raw);
-            if (n <= store.Accounts.Count) return store.Accounts[n - 1];
+            if (int.TryParse(raw, out var n) && n <= store.Accounts.Count) return store.Accounts[n - 1];
         }
         if (Guid.TryParse(raw, out var id))
         {

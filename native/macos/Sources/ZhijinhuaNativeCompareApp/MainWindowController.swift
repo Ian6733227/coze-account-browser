@@ -197,7 +197,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    func presentError(_ error: Error) {
+    func showError(_ error: Error) {
         let alert = NSAlert(error: error)
         alert.runModal()
     }
@@ -210,23 +210,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc private func refreshAll() { runtime.refreshAllOpenPages() }
     @objc private func platformChanged(_ sender: NSPopUpButton) {
         let view = sender.selectedItem?.representedObject as? String ?? "all"
-        do { try runtime.store.setPlatformView(view) } catch { presentError(error) }
+        do { try runtime.store.setPlatformView(view) } catch { showError(error) }
         reloadChrome()
     }
 
     @objc private func themeChanged(_ sender: NSPopUpButton) {
         guard let theme = sender.selectedItem?.representedObject as? String else { return }
-        do { try runtime.store.setTheme(theme) } catch { presentError(error) }
+        do { try runtime.store.setTheme(theme) } catch { showError(error) }
         applyTheme()
     }
 
     @objc private func refreshTimerChanged(_ sender: NSPopUpButton) {
         guard let minutes = sender.selectedItem?.representedObject as? Int else { return }
-        do { try runtime.store.setRefreshMinutes(minutes); runtime.scheduleRefreshTimer() } catch { presentError(error) }
+        do { try runtime.store.setRefreshMinutes(minutes); runtime.scheduleRefreshTimer() } catch { showError(error) }
     }
 
     @objc private func toggleHidden(_ sender: NSButton) {
-        do { try runtime.store.setShowArchived(sender.state == .on) } catch { presentError(error) }
+        do { try runtime.store.setShowArchived(sender.state == .on) } catch { showError(error) }
         reloadChrome()
     }
 
@@ -258,7 +258,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             runtime.select(accountId: account.id)
             reloadChrome()
             layoutWebArea()
-        } catch { presentError(error) }
+        } catch { showError(error) }
     }
 
     @objc private func moreMenu(_ sender: NSButton) {
@@ -289,14 +289,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func themeMenuChanged(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
-        do { try runtime.store.setTheme(id); applyTheme() } catch { presentError(error) }
+        do { try runtime.store.setTheme(id); applyTheme() } catch { showError(error) }
     }
     @objc private func timerMenuChanged(_ sender: NSMenuItem) {
         guard let minutes = sender.representedObject as? Int else { return }
-        do { try runtime.store.setRefreshMinutes(minutes); runtime.scheduleRefreshTimer() } catch { presentError(error) }
+        do { try runtime.store.setRefreshMinutes(minutes); runtime.scheduleRefreshTimer() } catch { showError(error) }
     }
     @objc private func hiddenMenuChanged() {
-        do { try runtime.store.setShowArchived(!runtime.store.ui.showArchived); reloadChrome() } catch { presentError(error) }
+        do { try runtime.store.setShowArchived(!runtime.store.ui.showArchived); reloadChrome() } catch { showError(error) }
     }
     @objc private func openHelp() {
         helpController = HelpWindowController()
@@ -311,9 +311,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func checkUpdate() {
         if UpdateVerifier.checkFeedPublished(config: UpdateVerifier.loadUpdateConfig()) {
-            presentError(NSError(domain: "NativeCompare", code: 0, userInfo: [NSLocalizedDescriptionKey: "原生通道已配置；安装需正常退出后由 helper 执行。"]))
+            showError(NSError(domain: "NativeCompare", code: 0, userInfo: [NSLocalizedDescriptionKey: "原生通道已配置；安装需正常退出后由 helper 执行。"]))
         } else {
-            presentError(NSError(domain: "NativeCompare", code: 0, userInfo: [NSLocalizedDescriptionKey: "原生对照版更新尚未发布。"]))
+            showError(NSError(domain: "NativeCompare", code: 0, userInfo: [NSLocalizedDescriptionKey: "原生对照版更新尚未发布。"]))
         }
     }
 
@@ -429,8 +429,8 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         menu.addItem(withTitle: "编辑", action: #selector(editAccount(_:)), keyEquivalent: "").representedObject = account.id
         menu.addItem(withTitle: "同步资料", action: #selector(syncAccount(_:)), keyEquivalent: "").representedObject = account.id
         menu.addItem(withTitle: "暂停页面", action: #selector(pauseAccount(_:)), keyEquivalent: "").representedObject = account.id
-        menu.addItem(withTitle: "上移", action: #selector(moveUp(_:)), keyEquivalent: "").representedObject = account.id
-        menu.addItem(withTitle: "下移", action: #selector(moveDown(_:)), keyEquivalent: "").representedObject = account.id
+        menu.addItem(withTitle: "上移", action: #selector(moveAccountUp(_:)), keyEquivalent: "").representedObject = account.id
+        menu.addItem(withTitle: "下移", action: #selector(moveAccountDown(_:)), keyEquivalent: "").representedObject = account.id
         menu.addItem(withTitle: account.archived ? "取消隐藏" : "隐藏", action: #selector(toggleHide(_:)), keyEquivalent: "").representedObject = account.id
         menu.addItem(withTitle: "仅清除登录…", action: #selector(clearData(_:)), keyEquivalent: "").representedObject = account.id
         menu.addItem(withTitle: "删除账号…", action: #selector(deleteAccount(_:)), keyEquivalent: "").representedObject = account.id
@@ -470,37 +470,37 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         do {
             try runtime.store.edit(id: id, name: name.stringValue, note: note.stringValue, useProfileName: useProfile.state == .on, avatarMode: custom.state == .on ? "custom" : "sync", customAvatar: avatar.imageDataURL)
             reloadChrome()
-        } catch { presentError(error) }
+        } catch { showError(error) }
     }
 
     @objc private func syncAccount(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
         runtime.syncProfile(for: id) { [weak self] result in
-            if case .failure(let err) = result { self?.presentError(err) }
+            if case .failure(let err) = result { self?.showError(err) }
             else { self?.reloadChrome() }
         }
     }
 
     @objc private func pauseAccount(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
-        do { try runtime.pauseAccount(id) } catch { presentError(error) }
+        do { try runtime.pauseAccount(id) } catch { showError(error) }
     }
 
-    @objc private func moveUp(_ sender: NSMenuItem) {
+    @objc private func moveAccountUp(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
-        do { try runtime.store.moveSidebarAccount(id: id, direction: "up", showArchived: runtime.store.ui.showArchived, selected: runtime.selectedAccountId) } catch { presentError(error) }
+        do { try runtime.store.moveSidebarAccount(id: id, direction: "up", showArchived: runtime.store.ui.showArchived, selected: runtime.selectedAccountId) } catch { showError(error) }
         reloadChrome()
     }
 
-    @objc private func moveDown(_ sender: NSMenuItem) {
+    @objc private func moveAccountDown(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
-        do { try runtime.store.moveSidebarAccount(id: id, direction: "down", showArchived: runtime.store.ui.showArchived, selected: runtime.selectedAccountId) } catch { presentError(error) }
+        do { try runtime.store.moveSidebarAccount(id: id, direction: "down", showArchived: runtime.store.ui.showArchived, selected: runtime.selectedAccountId) } catch { showError(error) }
         reloadChrome()
     }
 
     @objc private func toggleHide(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
-        do { try runtime.store.toggleArchive(id: id) } catch { presentError(error) }
+        do { try runtime.store.toggleArchive(id: id) } catch { showError(error) }
         reloadChrome()
     }
 
@@ -522,7 +522,7 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
                 if removeEntry { try self.runtime.removeClearedAccount(id) }
                 else { self.runtime.select(accountId: id) }
                 self.reloadChrome(); self.layoutWebArea()
-            } catch { self.presentError(error) }
+            } catch { self.showError(error) }
         }
     }
 

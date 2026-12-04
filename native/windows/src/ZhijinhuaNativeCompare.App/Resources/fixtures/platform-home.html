@@ -1,7 +1,9 @@
 <!DOCTYPE html><html><head><meta charset="utf-8"><title>Fixture</title></head><body>
 <script>
 const p=new URLSearchParams(location.search);const a=p.get('account')||'';const pl=p.get('platform')||'coze';
-localStorage.setItem('native-compare.'+pl+'.'+a,a);document.cookie='fixture_account='+a;
+const key='native-compare.'+pl+'.'+a;
+if(!localStorage.getItem(key))localStorage.setItem(key,a);
+document.cookie='fixture_account='+encodeURIComponent(a)+';path=/';
 setInterval(()=>window.__timerTicks=(window.__timerTicks||0)+1,1000);
 const es=new EventSource('/fixture/background-stream?account='+encodeURIComponent(a));es.onmessage=()=>window.__bgEvents=(window.__bgEvents||0)+1;
 document.addEventListener('visibilitychange',()=>window.__visibility=document.visibilityState);

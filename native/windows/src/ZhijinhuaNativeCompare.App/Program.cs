@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Zhijinhua.NativeCompare.App;
 using Zhijinhua.NativeCompare.Core;
@@ -27,6 +28,17 @@ internal static class Program
                 if (!File.Exists(marker))
                     throw new InvalidOperationException("自检需要带 self-test.marker 的自有资料目录。");
             }
+            if (launch.FixtureOnly)
+            {
+                Directory.CreateDirectory(root);
+                File.WriteAllText(Path.Combine(root, "self-test.marker"), "fixture-host\n");
+                using var server = new SyntheticFixtureServer();
+                server.Start();
+                SyntheticFixtureRegistry.Write(root, server.BaseUrl, Environment.ProcessId);
+                var stop = Path.Combine(root, "fixture-stop.signal");
+                while (!File.Exists(stop)) Thread.Sleep(200);
+                return;
+            }
             var paths = new DataPaths(root, config.Identity);
             if (!SingleInstance.TryAcquire(paths.LockFile))
             {
@@ -44,7 +56,7 @@ internal static class Program
             var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
             Directory.CreateDirectory(paths.Root);
             File.WriteAllText(Path.Combine(paths.Root, "ownership-manifest.json"),
-                System.Text.Json.JsonSerializer.Serialize(new { appId = config.Identity.AppId, root, synthetic = launch.Synthetic }));
+                JsonSerializer.Serialize(new { appId = config.Identity.AppId, root, synthetic = launch.Synthetic, phase = launch.SelfTestPhase }));
             Application.Run(new MainForm(paths, config, store, token, launch));
         }
         catch (Exception ex)

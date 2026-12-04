@@ -4,12 +4,34 @@ using Zhijinhua.NativeCompare.Core;
 
 namespace Zhijinhua.NativeCompare.App;
 
+internal interface IWebFileChooser
+{
+    string? PickOpenFile(IWin32Window? owner, string filter);
+    string? PickSaveFile(IWin32Window? owner, string suggestedName);
+}
+
+internal sealed class NativeWebFileChooser : IWebFileChooser
+{
+    public string? PickOpenFile(IWin32Window? owner, string filter)
+    {
+        using var dlg = new OpenFileDialog { Filter = filter };
+        return dlg.ShowDialog(owner) == DialogResult.OK ? dlg.FileName : null;
+    }
+
+    public string? PickSaveFile(IWin32Window? owner, string suggestedName)
+    {
+        using var dlg = new SaveFileDialog { FileName = suggestedName };
+        return dlg.ShowDialog(owner) == DialogResult.OK ? dlg.FileName : null;
+    }
+}
+
 internal sealed class TabEntry
 {
     public string Id { get; init; } = "";
     public WebView2 View { get; init; } = null!;
     public bool Primary { get; init; }
     public bool IsNavigating { get; set; }
+    public bool PageReady { get; set; }
     public string? LastError { get; set; }
 }
 
@@ -19,46 +41,87 @@ internal sealed class AccountWebSession
     private readonly string _platform;
     private readonly CoreWebView2Environment _environment;
     private readonly bool _synthetic;
+    private readonly string? _fixtureOrigin;
+    private readonly IWebFileChooser _files;
+    private readonly Form? _owner;
     private readonly List<TabEntry> _tabs = new();
     private string? _activeTabId;
+    private bool _isSelectedAccount;
     private Control? _host;
+    public AccountQaMetrics Qa { get; } = new();
 
-    public AccountWebSession(Guid accountId, string platform, CoreWebView2Environment environment, bool synthetic)
+    public AccountWebSession(Guid accountId, string platform, CoreWebView2Environment environment, bool synthetic, string? fixtureOrigin, IWebFileChooser files, Form? owner)
     {
         _accountId = accountId;
         _platform = platform;
         _environment = environment;
         _synthetic = synthetic;
+        _fixtureOrigin = fixtureOrigin;
+        _files = files;
+        _owner = owner;
     }
 
     public bool IsPaused { get; private set; }
     public bool IsRunning => _tabs.Count > 0 && !IsPaused;
     public bool IsLoading => _tabs.Any(t => t.IsNavigating);
+    public bool IsPageReady => _tabs.Any(t => t.Id == _activeTabId && t.PageReady);
     public WebView2? ActiveView => _tabs.FirstOrDefault(t => t.Id == _activeTabId)?.View ?? _tabs.FirstOrDefault()?.View;
+    public IEnumerable<WebView2> AllViews => _tabs.Select(t => t.View);
 
     public void AttachHost(Control host) => _host = host;
 
     public async Task EnsurePrimaryAsync(string url)
     {
-        if (_tabs.Count == 0) await OpenTabAsync(url, primary: true);
+        if (_tabs.Count == 0) await OpenTabAsync(url, primary: true, tabId: null);
+        else if (_activeTabId != null) await WaitForPageReadyAsync(TimeSpan.FromSeconds(45));
+    }
+
+    public async Task WaitForPageReadyAsync(TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow.Add(timeout);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (IsPageReady) return;
+            if (_tabs.Count > 0 && !_tabs.Any(t => t.IsNavigating) && _tabs.All(t => t.LastError != null)) return;
+            await Task.Delay(50);
+        }
+    }
+
+    public string FilterResumeUrl(string url, Func<string> fallback)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return fallback();
+        if (_synthetic)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || !FixtureNetworkGate.IsAllowedNavigation(u, true, _fixtureOrigin))
+                return fallback();
+            return url;
+        }
+        return url;
     }
 
     public async Task RestoreAsync(AccountWebResume saved, Func<string> fallbackUrl)
     {
         if (_tabs.Count > 0) return;
+        string? active = null;
         foreach (var tab in saved.Tabs)
         {
-            var url = string.IsNullOrWhiteSpace(tab.Url) ? fallbackUrl() : tab.Url;
-            await OpenTabAsync(url, tab.Primary);
+            var url = FilterResumeUrl(tab.Url, fallbackUrl);
+            var id = string.IsNullOrWhiteSpace(tab.TabId) ? null : tab.TabId;
+            await OpenTabAsync(url, tab.Primary, id);
+            if (!string.IsNullOrWhiteSpace(saved.ActiveTabId) && saved.ActiveTabId == tab.TabId) active = tab.TabId;
         }
-        _activeTabId = saved.ActiveTabId ?? _tabs.FirstOrDefault()?.Id;
+        _activeTabId = active ?? saved.ActiveTabId ?? _tabs.FirstOrDefault()?.Id;
         Layout();
     }
 
-    public void OpenTab(string url) => _ = OpenTabAsync(url, false);
+    public void OpenTab(string url) => _ = OpenTabAsync(url, false, null);
 
-    private async Task OpenTabAsync(string url, bool primary)
+    public Task OpenTabAsyncDefer(string uri) => OpenTabAsync(uri, false, null);
+
+    private async Task OpenTabAsync(string url, bool primary, string? tabId)
     {
+        if (!FixtureNetworkGate.IsAllowedNavigation(Uri.TryCreate(url, UriKind.Absolute, out var u) ? u : null, _synthetic, _fixtureOrigin))
+            throw new InvalidOperationException("不允许的导航地址。");
         if (_tabs.Any(t => t.View.Source?.ToString() == url))
         {
             _activeTabId = _tabs.First(t => t.View.Source?.ToString() == url).Id;
@@ -69,51 +132,123 @@ internal sealed class AccountWebSession
         var options = _environment.CreateCoreWebView2ControllerOptions();
         options.ProfileName = _accountId.ToString("D").ToLowerInvariant();
         await view.EnsureCoreWebView2Async(_environment, options);
-        var entry = new TabEntry { Id = Guid.NewGuid().ToString(), View = view, Primary = primary };
+        var entry = new TabEntry { Id = tabId ?? Guid.NewGuid().ToString(), View = view, Primary = primary };
         if (view.CoreWebView2 != null) Wire(view, entry);
         _tabs.Add(entry);
         _activeTabId = entry.Id;
-        if (_synthetic && !url.StartsWith("http://127.0.0.1", StringComparison.Ordinal))
-            url = url; // caller must pass fixture URL
         view.CoreWebView2!.Navigate(url);
-        if (_host != null) { _host.Controls.Add(view); }
+        if (_host != null) _host.Controls.Add(view);
         Layout();
     }
 
     private void Wire(WebView2 view, TabEntry entry)
     {
-        view.CoreWebView2!.NavigationStarting += (_, _) => entry.IsNavigating = true;
-        view.CoreWebView2.NavigationCompleted += (_, e) =>
+        view.CoreWebView2!.NavigationStarting += (_, e) =>
+        {
+            if (!FixtureNetworkGate.IsAllowedNavigation(Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) ? u : null, _synthetic, _fixtureOrigin))
+            {
+                e.Cancel = true;
+                entry.LastError = "blocked_scheme";
+                return;
+            }
+            entry.IsNavigating = true;
+            entry.PageReady = false;
+        };
+        view.CoreWebView2.NavigationCompleted += async (_, e) =>
         {
             entry.IsNavigating = false;
             if (!e.IsSuccess) entry.LastError = $"navigation {e.WebErrorStatus}";
+            else
+            {
+                entry.PageReady = true;
+                Qa.LastNavigationAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                try
+                {
+                    var vis = await view.CoreWebView2.ExecuteScriptAsync("document.visibilityState");
+                    Qa.VisibilityState = vis.Trim('"');
+                    var ticks = await view.CoreWebView2.ExecuteScriptAsync("window.__timerTicks||0");
+                    Qa.TimerTicks = int.TryParse(ticks, out var t) ? t : 0;
+                    var bg = await view.CoreWebView2.ExecuteScriptAsync("window.__bgEvents||0");
+                    Qa.BackgroundEvents = int.TryParse(bg, out var b) ? b : 0;
+                }
+                catch { /* qa optional */ }
+            }
         };
-        view.CoreWebView2.NewWindowRequested += (_, e) =>
+        view.CoreWebView2.NewWindowRequested += async (_, e) =>
         {
-            e.Handled = true;
-            OpenTab(e.Uri);
+            var deferral = e.GetDeferral();
+            try
+            {
+                if (!FixtureNetworkGate.IsAllowedNavigation(Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) ? u : null, _synthetic, _fixtureOrigin))
+                {
+                    e.Handled = true;
+                    return;
+                }
+                e.Handled = true;
+                await OpenTabAsync(e.Uri, false, null);
+            }
+            finally { deferral.Complete(); }
         };
         view.CoreWebView2.DownloadStarting += (_, e) =>
         {
-            var dest = Path.Combine(Path.GetTempPath(), "native-compare-dl-" + Path.GetFileName(e.DownloadOperation.ResultFilePath));
+            var name = Path.GetFileName(e.ResultFilePath);
+            var dest = _files.PickSaveFile(_owner, name);
+            if (dest == null) { e.Cancel = true; return; }
             e.ResultFilePath = dest;
             e.Handled = false;
         };
     }
 
-    public void SetSelected(bool selected) => Layout(selected);
+    public void SetSelected(bool selected)
+    {
+        _isSelectedAccount = selected;
+        Layout();
+    }
 
-    private void Layout(bool selectedAccount = false)
+    public void SetPreferredColorScheme(string scheme)
+    {
+        foreach (var tab in _tabs)
+        {
+            if (tab.View.CoreWebView2?.Profile == null) continue;
+            tab.View.CoreWebView2.Profile.PreferredColorScheme = scheme switch
+            {
+                "dark" => CoreWebView2PreferredColorScheme.Dark,
+                "light" => CoreWebView2PreferredColorScheme.Light,
+                _ => CoreWebView2PreferredColorScheme.Auto
+            };
+        }
+    }
+
+    public void ActivateTab(string tabId)
+    {
+        if (_tabs.Any(t => t.Id == tabId))
+        {
+            _activeTabId = tabId;
+            Layout();
+        }
+    }
+
+    public void CloseTab(string tabId)
+    {
+        var tab = _tabs.FirstOrDefault(t => t.Id == tabId);
+        if (tab == null || (tab.Primary && _tabs.Count == 1)) return;
+        tab.View.Dispose();
+        _tabs.Remove(tab);
+        if (_activeTabId == tabId) _activeTabId = _tabs.FirstOrDefault()?.Id;
+        Layout();
+    }
+
+    private void Layout()
     {
         if (_host == null) return;
         foreach (var tab in _tabs)
         {
             if (!tab.View.IsHandleCreated) continue;
-            var show = selectedAccount && tab.Id == _activeTabId;
+            var show = _isSelectedAccount && tab.Id == _activeTabId;
             tab.View.Visible = show;
             tab.View.Enabled = show;
-            if (!tab.View.Parent?.Equals(_host) == true) _host.Controls.Add(tab.View);
-            tab.View.BringToFront();
+            if (!Equals(tab.View.Parent, _host)) _host.Controls.Add(tab.View);
+            if (show) tab.View.BringToFront();
         }
     }
 
@@ -129,7 +264,7 @@ internal sealed class AccountWebSession
     public void Pause()
     {
         IsPaused = true;
-        foreach (var tab in _tabs) { tab.View.Dispose(); }
+        foreach (var tab in _tabs) tab.View.Dispose();
         _tabs.Clear();
         _activeTabId = null;
     }
@@ -138,9 +273,9 @@ internal sealed class AccountWebSession
     {
         foreach (var tab in _tabs) tab.View.Dispose();
         _tabs.Clear();
+        _activeTabId = null;
         var options = _environment.CreateCoreWebView2ControllerOptions();
         options.ProfileName = _accountId.ToString("D").ToLowerInvariant();
-        // Recreate environment profile by clearing via a ephemeral view
         using var tmp = new WebView2();
         await tmp.EnsureCoreWebView2Async(_environment, options);
         await tmp.CoreWebView2!.Profile.ClearBrowsingDataAsync();
@@ -148,13 +283,14 @@ internal sealed class AccountWebSession
     }
 
     public List<Dictionary<string, object?>> TabSnapshots(string platform) =>
-        _tabs.Select((t, i) => new Dictionary<string, object?>
+        _tabs.Select(t => new Dictionary<string, object?>
         {
             ["id"] = t.Id,
             ["primary"] = t.Primary,
             ["active"] = t.Id == _activeTabId,
             ["location"] = t.View.Source?.GetLeftPart(UriPartial.Path),
             ["loading"] = t.IsNavigating,
+            ["pageReady"] = t.PageReady,
             ["crashed"] = false,
             ["error"] = t.LastError
         }).ToList();
@@ -168,9 +304,35 @@ internal sealed class AccountWebSession
 
     public async Task<string?> ReadStorageKeyAsync(string key)
     {
-        var view = ActiveView;
+        var view = ActiveView ?? _tabs.FirstOrDefault()?.View;
         if (view?.CoreWebView2 == null) return null;
-        var result = await view.CoreWebView2.ExecuteScriptAsync($"localStorage.getItem('{key}')");
+        var jsonKey = System.Text.Json.JsonSerializer.Serialize(key);
+        var result = await view.CoreWebView2.ExecuteScriptAsync($"localStorage.getItem({jsonKey})");
+        if (result == "null") return null;
         return result.Trim('"');
     }
+
+    public async Task<string?> ReadCookieMarkerAsync()
+    {
+        var view = ActiveView ?? _tabs.FirstOrDefault()?.View;
+        if (view?.CoreWebView2 == null) return null;
+        var cookies = await view.CoreWebView2.CookieManager.GetCookiesAsync(view.Source?.ToString());
+        return cookies.FirstOrDefault(c => c.Name == "fixture_account")?.Value;
+    }
+
+    public async Task SyncProfileAsync(SharedConfig config, string profileUrl, string script)
+    {
+        var view = ActiveView;
+        if (view?.CoreWebView2 == null) return;
+        await view.CoreWebView2.ExecuteScriptAsync(script);
+        _ = profileUrl;
+    }
+}
+
+internal sealed class AccountQaMetrics
+{
+    public string VisibilityState { get; set; } = "";
+    public int TimerTicks { get; set; }
+    public int BackgroundEvents { get; set; }
+    public long LastNavigationAt { get; set; }
 }

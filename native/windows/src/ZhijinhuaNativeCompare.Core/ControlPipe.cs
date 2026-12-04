@@ -11,13 +11,13 @@ public sealed class ControlPipeServer : IDisposable
     private const int MaxLineBytes = 16_384;
     private readonly DataPaths _paths;
     private readonly string _token;
-    private readonly Func<Dictionary<string, object?>, Dictionary<string, object?>> _uiDispatch;
+    private readonly Func<Dictionary<string, object?>, Task<Dictionary<string, object?>>> _uiDispatch;
     private CancellationTokenSource? _cts;
 
     public ControlPipeServer(
         DataPaths paths,
         string token,
-        Func<Dictionary<string, object?>, Dictionary<string, object?>> uiDispatch)
+        Func<Dictionary<string, object?>, Task<Dictionary<string, object?>>> uiDispatch)
     {
         _paths = paths;
         _token = token;
@@ -59,8 +59,8 @@ public sealed class ControlPipeServer : IDisposable
                 using var reader = new StreamReader(server, Encoding.UTF8, leaveOpen: true);
                 var line = await reader.ReadLineAsync(token).ConfigureAwait(false);
                 if (line == null || Encoding.UTF8.GetByteCount(line) > MaxLineBytes) continue;
-                var request = JsonSerializer.Deserialize<Dictionary<string, object?>>(line) ?? new();
-                var reply = await Task.Run(() => Handle(request)).ConfigureAwait(false);
+                var request = ControlValue.Parse(line);
+                var reply = await HandleAsync(request).ConfigureAwait(false);
                 var json = JsonSerializer.Serialize(reply) + "\n";
                 var bytes = Encoding.UTF8.GetBytes(json);
                 await server.WriteAsync(bytes, token).ConfigureAwait(false);
@@ -70,7 +70,7 @@ public sealed class ControlPipeServer : IDisposable
         }
     }
 
-    private Dictionary<string, object?> Handle(Dictionary<string, object?> request)
+    private async Task<Dictionary<string, object?>> HandleAsync(Dictionary<string, object?> request)
     {
         var requestId = request.GetValueOrDefault("requestId")?.ToString();
         try
@@ -80,7 +80,11 @@ public sealed class ControlPipeServer : IDisposable
                 throw new ControlException("INVALID_REQUEST", "请求协议不正确。");
             if (request.GetValueOrDefault("auth")?.ToString() != _token)
                 throw new ControlException("INVALID_REQUEST", "控制认证失败。");
-            var result = _uiDispatch(request);
+            var allowed = new HashSet<string>(StringComparer.Ordinal) { "v", "requestId", "command", "auth", "account", "url", "collapsed" };
+            foreach (var key in request.Keys)
+                if (!allowed.Contains(key))
+                    throw new ControlException("INVALID_REQUEST", $"未知字段: {key}");
+            var result = await _uiDispatch(request).ConfigureAwait(false);
             return new Dictionary<string, object?> { ["ok"] = true, ["requestId"] = requestId, ["result"] = result };
         }
         catch (ControlException ex)
@@ -129,9 +133,25 @@ public static class ControlPipeClient
         client.Write(bytes);
         using var reader = new StreamReader(client, Encoding.UTF8);
         var line = reader.ReadLine() ?? throw new IOException("响应超时");
-        var reply = JsonSerializer.Deserialize<Dictionary<string, object?>>(line) ?? throw new IOException("响应无效");
+        var reply = ControlValue.Parse(line);
         if (reply.GetValueOrDefault("requestId")?.ToString() != requestId)
             throw new IOException("requestId mismatch");
         return reply;
     }
+}
+public static class ControlValue
+{
+    public static Dictionary<string, object?> Parse(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return Convert(document.RootElement) as Dictionary<string, object?> ?? throw new IOException("对象格式无效");
+    }
+    static object? Convert(JsonElement e) => e.ValueKind switch
+    {
+        JsonValueKind.Object => e.EnumerateObject().ToDictionary(x => x.Name, x => Convert(x.Value)),
+        JsonValueKind.Array => e.EnumerateArray().Select(Convert).ToList(),
+        JsonValueKind.String => e.GetString(), JsonValueKind.True => true, JsonValueKind.False => false,
+        JsonValueKind.Number => e.TryGetInt64(out var n) ? (object)n : e.GetDouble(), JsonValueKind.Null => null,
+        _ => throw new IOException("JSON类型无效")
+    };
 }

@@ -74,9 +74,28 @@ static bool TryLiveAttach(DataPaths paths)
 
 static void LaunchGui(DataPaths paths, bool synthetic)
 {
-    var exe = Path.Combine(AppContext.BaseDirectory, "智进化AI聚合工作台-原生对照版.exe");
-    if (!File.Exists(exe))
-        exe = Path.Combine(AppContext.BaseDirectory, "..", "ZhijinhuaNativeCompare.App", "bin", "Release", "net10.0-windows", "win-x64", "智进化AI聚合工作台-原生对照版.exe");
+    var fromEnv = Environment.GetEnvironmentVariable("NATIVE_COMPARE_APP_EXE");
+    if (!string.IsNullOrWhiteSpace(fromEnv) && File.Exists(fromEnv))
+    {
+        StartApp(fromEnv, paths, synthetic);
+        return;
+    }
+    var cliDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+    var candidates = new[]
+    {
+        Path.Combine(cliDir, "..", "app", "智进化AI聚合工作台-原生对照版.exe"),
+        Path.Combine(cliDir, "智进化AI聚合工作台-原生对照版.exe")
+    };
+    var exe = candidates.Select(Path.GetFullPath).FirstOrDefault(File.Exists)
+        ?? throw new FileNotFoundException("找不到原生 GUI 可执行文件，请设置 NATIVE_COMPARE_APP_EXE。");
+    if (Path.GetFileName(Environment.ProcessPath)?.Contains("zhijinhua-native-compare", StringComparison.OrdinalIgnoreCase) == true
+        && string.Equals(Path.GetFullPath(exe), Path.GetFullPath(Environment.ProcessPath!), StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException("CLI 不能启动自身。");
+    StartApp(exe, paths, synthetic);
+}
+
+static void StartApp(string exe, DataPaths paths, bool synthetic)
+{
     var args = $"--data-root \"{paths.Root}\"";
     if (synthetic) args += " --synthetic";
     Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true });

@@ -27,6 +27,11 @@ function Start-OwnedApp([string[]]$Arguments) {
   foreach ($word in $Arguments) { $info.ArgumentList.Add($word) }
   return [System.Diagnostics.Process]::Start($info)
 }
+$invalidBench = Start-OwnedApp -Arguments @('--bench-mode', '--data-root', $DataRoot)
+if (!$invalidBench.WaitForExit(8000) -or $invalidBench.ExitCode -ne 2 -or (Test-Path (Join-Path $DataRoot 'accounts.json'))) {
+  throw 'Invalid benchmark launch did not fail closed'
+}
+Write-Host 'Invalid benchmark launch rejected before opening a window or writing accounts'
 $fixture = Start-OwnedApp -Arguments @('--fixture-only','--data-root',$DataRoot)
 $stop = Join-Path $DataRoot 'fixture-stop.signal'
 try {

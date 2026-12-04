@@ -73,7 +73,6 @@ enum QAUpdateProcess {
             let originalData = try String(contentsOf: root.appendingPathComponent("persistence.txt"), encoding: .utf8)
             guard nonce == originalData else { return 1 }
             let target = bundle
-            let incoming = root.appendingPathComponent("Incoming.app")
             let backup = root.appendingPathComponent("quarantine/Backup.app")
             let helper = root.appendingPathComponent("Helper.app/Contents/MacOS/ZhijinhuaNativeCompare")
             let resultFile = root.appendingPathComponent("result.json")
@@ -85,6 +84,16 @@ enum QAUpdateProcess {
 
             if command == "--qa-update-old" {
                 guard runningVersion == "0.1.0" else { return 1 }
+                let incoming: URL
+                if FileManager.default.fileExists(atPath: root.appendingPathComponent("refuse-ready.marker").path) {
+                    incoming = root.appendingPathComponent("Incoming.app")
+                } else {
+                    let receipt = root.appendingPathComponent("download-proof.json")
+                    let proof = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: receipt))
+                    guard proof["wrongBytesRejected"] == "true", let path = proof["staged"],
+                          path.hasPrefix(root.appendingPathComponent("DownloadData").path + "/") else { return 1 }
+                    incoming = URL(fileURLWithPath: path, isDirectory: true)
+                }
                 let pid = ProcessInfo.processInfo.processIdentifier
                 let started = Date().timeIntervalSince1970
                 let plan = UpdateInstallPlan(

@@ -209,6 +209,8 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Keep inactive account pages running until the user pauses the account.
+        configuration.preferences.inactiveSchedulingPolicy = .none
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self

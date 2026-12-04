@@ -71,9 +71,19 @@ internal sealed class SyntheticFixtureServer : IDisposable
         var path = ctx.Request.Url?.AbsolutePath ?? "/";
         if (path.StartsWith("/fixture/background-stream", StringComparison.Ordinal))
         {
-            var body = Encoding.UTF8.GetBytes("data: tick\n\n");
             ctx.Response.ContentType = "text/event-stream";
-            ctx.Response.OutputStream.Write(body);
+            ctx.Response.Headers["Cache-Control"] = "no-store";
+            ctx.Response.SendChunked = true;
+            try
+            {
+                for (var index = 0; index < 16 && _cts?.IsCancellationRequested != true; index++)
+                {
+                    ctx.Response.OutputStream.Write(Encoding.UTF8.GetBytes($"data: {index}\n\n"));
+                    ctx.Response.OutputStream.Flush();
+                    Thread.Sleep(1000);
+                }
+            }
+            catch (Exception error) when (error is IOException or HttpListenerException or ObjectDisposedException) { }
         }
         else if (path == "/passport/account/info/v2/")
         {

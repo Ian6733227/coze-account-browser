@@ -70,6 +70,8 @@ foreach ($rollback in @($false,$true)) {
     if ($downloadCode -ne 0) { throw "Signed QA download failed $downloadCode" }
     $download = Get-Content (Join-Path $work 'download-proof.json') -Raw | ConvertFrom-Json
     if ($download.wrongBytesRejected -ne $true) { throw 'QA did not reject a wrong package digest' }
+    $plan.incoming = $download.staged
+    Write-Owned $planPath ($plan | ConvertTo-Json -Compress)
   }
   $old = Run (Join-Path $target $binary) @('--qa-old-app-shutdown', $planPath)
   if ($old -ne 0) { throw "Old QA executable failed $old" }

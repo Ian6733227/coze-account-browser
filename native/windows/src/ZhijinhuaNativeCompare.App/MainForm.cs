@@ -570,6 +570,27 @@ internal sealed class MainForm : Form
         return false;
     }
 
+    internal async Task<(int Progressed, int Expected)> VerifyBackgroundActivityAsync()
+    {
+        if (!_launch.SelfTest) return (0, 0);
+        var selected = _selected;
+        var targets = _sessions.Where(pair => pair.Key != selected && pair.Value.IsRunning).ToArray();
+        async Task<(int Ticks, int Events)> Read(AccountWebSession session)
+        {
+            if (session.ActiveView?.CoreWebView2 is not { } view) return (0, 0);
+            var reported = await view.ExecuteScriptAsync("[window.__timerTicks || 0, window.__bgEvents || 0]");
+            var counts = JsonSerializer.Deserialize<int[]>(reported);
+            return counts is [var ticks, var events] ? (ticks, events) : (0, 0);
+        }
+
+        var before = await Task.WhenAll(targets.Select(target => Read(target.Value)));
+        await Task.Delay(TimeSpan.FromSeconds(5));
+        var after = await Task.WhenAll(targets.Select(target => Read(target.Value)));
+        var progressed = before.Zip(after).Count(sample =>
+            sample.Second.Ticks > sample.First.Ticks && sample.Second.Events > sample.First.Events);
+        return (selected == _selected ? progressed : 0, targets.Length);
+    }
+
     internal async Task<bool> VerifyPopupPreservesOpenerAsync() {
         if (!_launch.SelfTest) return false;
         var account = _store.Accounts.First(a => !a.Archived && !_store.IsPaused(a.Id));

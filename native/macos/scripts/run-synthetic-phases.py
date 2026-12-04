@@ -6,10 +6,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import sys
+import time
 from threading import Thread
 from urllib.parse import urlsplit
 
 binary, root, page = map(Path, sys.argv[1:])
+invalid_bench = subprocess.run([str(binary), '--bench-mode', '--data-root', str(root)], timeout=5, check=False)
+if invalid_bench.returncode != 2 or (root / 'accounts.json').exists():
+    raise SystemExit('invalid benchmark launch did not fail closed')
+print('Invalid benchmark launch rejected before opening a window or writing accounts', flush=True)
 html = page.read_bytes()
 png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==')
 seed = [
@@ -29,7 +34,18 @@ class Fixture(BaseHTTPRequestHandler):
         if path == '/fixture/home':
             status, mime, body = 200, 'text/html; charset=utf-8', html
         elif path == '/fixture/background-stream':
-            status, mime, body = 200, 'text/event-stream', b'data: tick\n\n'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            try:
+                for index in range(16):
+                    self.wfile.write(f'data: {index}\n\n'.encode())
+                    self.wfile.flush()
+                    time.sleep(1)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         elif path == '/passport/account/info/v2/':
             status, mime = 200, 'application/json'
             body = json.dumps({'message': 'success', 'data': {'uid': 'synthetic', 'name': '合成昵称-coze', 'avatar_url': '/fixture/avatar.png'}}).encode()

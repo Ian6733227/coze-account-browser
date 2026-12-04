@@ -98,6 +98,7 @@ import NativeCompareCore
             try await verifyProfileNames(accounts)
         }
         if restartProbe {
+            try await exerciseBackground(accounts)
             try await exercisePopup(accounts[0])
             try await exercisePauseAndClear(accounts[0], unaffected: accounts[1])
             try await exerciseRefreshAll(accounts)
@@ -139,6 +140,30 @@ import NativeCompareCore
                 continuation.resume(returning: exerciseSocket())
             }
         }
+    }
+
+    private func exerciseBackground(_ accounts: [AccountRecord]) async throws {
+        let targets = accounts.filter { $0.id != runtime.selectedAccountId }
+        guard !targets.isEmpty else { record("background_pages_keep_working", false, "no background account"); return }
+        let script = "({tick:window.__timerTicks||0,events:window.__bgEvents||0})"
+        var before: [UUID: [String: Int]] = [:]
+        for account in targets {
+            if let session = runtime.sessionById(account.id) {
+                before[account.id] = try await js(session, script) as? [String: Int]
+            }
+        }
+        let previousSelection = runtime.selectedAccountId
+        try await Task.sleep(nanoseconds: 5_000_000_000)
+        var progressed = 0
+        for account in targets {
+            guard let session = runtime.sessionById(account.id), let initial = before[account.id],
+                  let active = try await js(session, script) as? [String: Int],
+                  active["tick", default: 0] > initial["tick", default: 0],
+                  active["events", default: 0] > initial["events", default: 0] else { continue }
+            progressed += 1
+        }
+        record("background_pages_keep_working", progressed == targets.count && previousSelection == runtime.selectedAccountId,
+               "\(progressed)/\(targets.count) background accounts received stream data and ran timers")
     }
 
     private func verifyProfileNames(_ accounts: [AccountRecord]) async throws {

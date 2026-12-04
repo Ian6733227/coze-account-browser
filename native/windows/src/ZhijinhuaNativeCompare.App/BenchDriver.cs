@@ -15,7 +15,7 @@ internal static class BenchAccountSeeder
             return;
         }
         while (store.Accounts.Count(a => !a.Archived) < wanted)
-            store.Add($"合成 {store.Accounts.Count + 1}");
+            store.Add($"合成 {store.Accounts.Count + 1}", "", true, "coze");
         var open = store.OrderedAccounts().Where(a => !a.Archived).ToList();
         foreach (var extra in open.Skip(wanted))
             store.ToggleArchive(extra.Id);
@@ -62,7 +62,7 @@ internal sealed class BenchDriver
             throw new InvalidOperationException($"账号数量 {accounts.Count} != {_accountCount}");
         const string probeReload = "(()=>({stored:localStorage.getItem('bench-account'),cookie:document.cookie,account:window.__benchReady?.account,rows:document.querySelectorAll('#list>.row').length,width:innerWidth,height:innerHeight}))()";
         const string probeLive = "(()=>({tick:window.__benchReady?.tick||0,bg:window.__benchReady?.bg||0,visibility:window.__benchReady?.visibility||document.visibilityState}))()";
-        long? firstReadyMs = null;
+        double? firstReadyMs = null;
         var readyAccounts = await Task.WhenAll(accounts.Select(async account =>
         {
             var id = account.Id.ToString("D").ToLowerInvariant();

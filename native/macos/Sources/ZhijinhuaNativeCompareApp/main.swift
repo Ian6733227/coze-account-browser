@@ -18,6 +18,25 @@ if let plan = LaunchConfiguration.shared.updateHelperPlan {
     exit(code)
 }
 
+if args.contains(where: { $0.hasPrefix("--bench-") }) {
+    do {
+        let config = try SharedConfig.load()
+        let launch = LaunchConfiguration.shared
+        let bench = try BenchDriver.validateLaunchEnvironment(
+            bundleId: Bundle.main.bundleIdentifier ?? "",
+            identity: config.identity,
+            dataRoot: launch.dataRoot
+        )
+        if !bench.mode {
+            fputs("NATIVE_BENCH_INVALID: incomplete or unauthorized bench launch\n", stderr)
+            exit(2)
+        }
+    } catch {
+        fputs("NATIVE_BENCH_INVALID: \(error.localizedDescription)\n", stderr)
+        exit(2)
+    }
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

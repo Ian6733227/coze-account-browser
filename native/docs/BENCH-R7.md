@@ -71,6 +71,6 @@ Mac uses the exact Electron 2.4.15 source at f356ee93. Windows uses the Electron
 
 ## Gaps (honest)
 
-- Native bench mode **not implemented** in app sources (R7 harness + contract only).
+- R9 adds the native launch adapters. See BENCH-DRIVER-R9.md for the ownership and runtime checks. No performance run has been accepted.
 - Electron run requires `electron` / `ELECTRON_BIN` on CI host and `npm install` in isolated copy.
 - **Not** Win10/11 or M2 user acceptance — server scripts only until Codex runs fixture acceptance then measurement.

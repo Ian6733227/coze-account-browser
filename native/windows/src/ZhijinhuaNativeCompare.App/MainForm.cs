@@ -47,11 +47,13 @@ internal sealed class MainForm : Form
         _fileChooser = launch.Synthetic ? new FixtureWebFileChooser(paths.Root) : new NativeWebFileChooser();
         _platformsOrdered = UiCatalog.OrderedPlatforms(config);
         _themesOrdered = UiCatalog.OrderedThemes(config);
-        if (launch.Synthetic)
+        if (launch.BenchMode)
+            _fixture = SyntheticFixtureRegistry.AttachOrCreate(paths.Root, launch.BenchUrl);
+        else if (launch.Synthetic)
             _fixture = SyntheticFixtureRegistry.AttachOrCreate(paths.Root, launch.FixtureBaseUrl);
         Text = config.Identity.DisplayName;
         Width = 1280;
-        Height = 840;
+        Height = _launch.BenchMode ? 800 : 840;
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
         BuildLayout();
@@ -87,12 +89,23 @@ internal sealed class MainForm : Form
     private async Task OnShownAsync()
     {
         InitChromeFromStore();
+        if (_launch.BenchMode && _launch.BenchAccounts is int benchCount)
+            BenchAccountSeeder.Apply(_store, benchCount);
         await EnsureEnvironmentAsync();
         await BootstrapAllAccountsAsync();
         ReloadSidebar();
         ApplyTheme();
         ScheduleRefreshTimer();
         StartProfileSyncTimer();
+        if (_launch.BenchMode && _launch.BenchUrl != null && _launch.BenchOutput != null && _launch.BenchAccounts is int accounts)
+        {
+            var driver = new BenchDriver(this, _launch.BenchOutput, accounts, new Uri(_launch.BenchUrl));
+            var code = await driver.RunAsync();
+            _allowClose = true;
+            Environment.ExitCode = code;
+            Close();
+            return;
+        }
         if (_launch.SelfTest)
         {
             var manifest = _launch.QaManifest ?? Path.Combine(_paths.Root, "self-test-results.json");
@@ -102,7 +115,8 @@ internal sealed class MainForm : Form
             Close();
             return;
         }
-        _ = ScheduleAutomaticUpdateCheckAsync(userInitiated: false);
+        if (!_launch.BenchMode)
+            _ = ScheduleAutomaticUpdateCheckAsync(userInitiated: false);
     }
 
     private void BuildLayout()
@@ -206,14 +220,21 @@ internal sealed class MainForm : Form
             var platform = account.Platform ?? "coze";
             var home = HomeUrl(platform, account.Id);
             var saved = _store.Ui.WebResume.FirstOrDefault(w => w.AccountId == account.Id);
-            if (saved != null && saved.Tabs.Count > 0)
+            if (_launch.BenchMode)
+                await session.EnsurePrimaryAsync(HomeUrl(platform, account.Id));
+            else if (saved != null && saved.Tabs.Count > 0)
                 await session.RestoreAsync(saved, () => HomeUrl(platform, account.Id));
             else if (account.Id == startup?.accountId && !_launch.Synthetic)
                 await session.EnsurePrimaryAsync(startup?.url ?? home);
             else
                 await session.EnsurePrimaryAsync(home);
         }
-        if (_selected != null) await SelectAccountAsync(_selected.Value, fromSidebar: false);
+        if (_launch.BenchMode && _selected != null)
+        {
+            foreach (var (aid, session) in _sessions) session.SetSelected(aid == _selected);
+        }
+        else if (_selected != null)
+            await SelectAccountAsync(_selected.Value, fromSidebar: false);
     }
 
     private void EnsureSelfTestPlatformMix()
@@ -236,8 +257,15 @@ internal sealed class MainForm : Form
 
     private string? FixtureOrigin => _fixture?.BaseUrl;
 
-    private string HomeUrl(string platform, Guid accountId) =>
-        _launch.Synthetic && _fixture != null ? _fixture.HomeUrl(platform, accountId) : _config.Platforms[platform].Home;
+    private string HomeUrl(string platform, Guid accountId)
+    {
+        if (_launch.BenchMode && _launch.BenchUrl != null)
+        {
+            var baseUri = _launch.BenchUrl.TrimEnd('/');
+            return $"{baseUri}/bench/home?account={Uri.EscapeDataString(accountId.ToString("D").ToLowerInvariant())}";
+        }
+        return _launch.Synthetic && _fixture != null ? _fixture.HomeUrl(platform, accountId) : _config.Platforms[platform].Home;
+    }
 
     private AccountWebSession SessionFor(AccountRecord account)
     {
@@ -611,6 +639,45 @@ internal sealed class MainForm : Form
         var processes = _environment?.GetProcessInfos()
             .Select(info => new { pid = info.ProcessId, kind = info.Kind.ToString() }).ToArray();
         return JsonSerializer.Serialize(new { qaOnly = true, processes, accounts = metrics });
+    }
+
+    internal List<AccountRecord> StoreAccountsForBench() =>
+        _store.OrderedAccounts().Where(a => !a.Archived && !_store.IsPaused(a.Id)).ToList();
+
+    internal async Task WaitBenchNavigationAsync(Guid accountId, string expectedUrl, TimeSpan timeout)
+    {
+        var session = SessionFor(_store.Get(accountId));
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var view = session.ActiveView;
+            if (view?.CoreWebView2 != null && !session.IsLoading && string.Equals(view.Source?.ToString(), expectedUrl, StringComparison.Ordinal))
+                return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException($"Timed out loading {expectedUrl}");
+    }
+
+    internal async Task<string> ExecuteBenchScriptAsync(Guid accountId, string expression)
+    {
+        var view = SessionFor(_store.Get(accountId)).ActiveView;
+        if (view?.CoreWebView2 == null) throw new InvalidOperationException("WebView not ready");
+        return await view.CoreWebView2.ExecuteScriptAsync(expression);
+    }
+
+    internal (object[] Attributed, object[] Unattributed) WebView2ProcessSnapshot()
+    {
+        if (_environment == null) return ([], []);
+        try
+        {
+            var infos = _environment.GetProcessInfos();
+            var rows = infos.Select(info => new { pid = info.ProcessId, kind = info.Kind.ToString() }).ToArray();
+            return (rows, Array.Empty<object>());
+        }
+        catch
+        {
+            return ([new { error = "GetProcessInfos_unavailable" }], []);
+        }
     }
 
     internal void SetBusy(bool busy)

@@ -11,6 +11,8 @@ final class AppRuntime: BrowserControlState {
     var isBusy = false
 
     let synthetic: Bool
+    let benchCompareMode: Bool
+    private let benchFixtureBase: URL?
     private let fixtureServer: SyntheticFixtureServer?
     let fixtureOrigin: URL?
     private var sessions: [UUID: AccountSession] = [:]
@@ -20,11 +22,13 @@ final class AppRuntime: BrowserControlState {
     private var refreshInFlight = false
     weak var windowController: MainWindowController?
 
-    init(paths: DataPaths, config: SharedConfig, store: AccountStore, synthetic: Bool, externalFixture: URL? = nil) throws {
+    init(paths: DataPaths, config: SharedConfig, store: AccountStore, synthetic: Bool, externalFixture: URL? = nil, benchFixture: URL? = nil) throws {
         self.paths = paths
         self.config = config
         self.store = store
         self.synthetic = synthetic
+        self.benchCompareMode = benchFixture != nil
+        self.benchFixtureBase = benchFixture
         if synthetic, let externalFixture {
             guard externalFixture.scheme == "http", externalFixture.host == "127.0.0.1",
                   let port = externalFixture.port, (1024...65535).contains(port),
@@ -62,7 +66,9 @@ final class AppRuntime: BrowserControlState {
             let session = session(for: account)
             let platform = account.platform ?? "coze"
             let home = navigationHome(platform: platform, accountId: account.id)
-            if let saved = store.ui.webResume.first(where: { $0.accountId == account.id }), !saved.tabs.isEmpty {
+            if benchCompareMode {
+                session.ensurePrimaryLoaded(url: home.absoluteString, platform: platform)
+            } else if let saved = store.ui.webResume.first(where: { $0.accountId == account.id }), !saved.tabs.isEmpty {
                 session.restoreTabs(from: saved, baseResolver: { navigationHome(platform: platform, accountId: account.id) })
             } else if account.id == startup?.accountId {
                 let url = startup?.url.map { synthetic ? home.absoluteString : $0 } ?? home.absoluteString
@@ -72,11 +78,23 @@ final class AppRuntime: BrowserControlState {
             }
         }
         if let selectedAccountId {
-            select(accountId: selectedAccountId)
+            if benchCompareMode {
+                for (id, session) in sessions { session.setSelected(id == selectedAccountId) }
+                windowController?.layoutWebArea()
+            } else {
+                select(accountId: selectedAccountId)
+            }
         }
     }
 
     func navigationHome(platform: String, accountId: UUID) -> URL {
+        if let benchFixtureBase {
+            var comp = URLComponents(url: benchFixtureBase, resolvingAgainstBaseURL: false)!
+            let basePath = comp.path.hasSuffix("/") ? comp.path : comp.path + "/"
+            comp.path = basePath + "bench/home"
+            comp.queryItems = [URLQueryItem(name: "account", value: accountId.uuidString.lowercased())]
+            return comp.url!
+        }
         if let fixtureOrigin {
             var url = URLComponents(url: fixtureOrigin.appendingPathComponent("fixture/home"), resolvingAgainstBaseURL: false)!
             url.queryItems = [URLQueryItem(name: "platform", value: platform),

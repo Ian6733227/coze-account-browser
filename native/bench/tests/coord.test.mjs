@@ -43,3 +43,17 @@ test('safe clean refuses embedded path', () => {
   const repoRoot = join(benchDir, '../..');
   assert.throws(() => assertSafeCleanTarget(join(repoRoot, 'embedded'), repoRoot));
 });
+
+test('bench driver contract rejects non-loopback url', async () => {
+  const { parseBenchUrl, assertBenchAccountCount } = await import('../lib/bench-driver-contract.mjs');
+  assert.throws(() => parseBenchUrl('https://example.com/'));
+  assert.throws(() => assertBenchAccountCount(3));
+});
+
+test('bench home path uses /bench/home', async () => {
+  const { benchHomeUrl } = await import('../lib/bench-driver-contract.mjs');
+  assert.equal(
+    benchHomeUrl('http://127.0.0.1:4321/', 'abc'),
+    'http://127.0.0.1:4321/bench/home?account=abc',
+  );
+});

@@ -16,7 +16,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             let config = try SharedConfig.load()
             let launch = LaunchConfiguration.shared
-            if launch.synthetic || launch.selfTest {
+            let benchLaunch = try BenchDriver.validateLaunchEnvironment(
+                bundleId: Bundle.main.bundleIdentifier ?? "",
+                identity: config.identity,
+                dataRoot: launch.dataRoot
+            )
+            if benchLaunch.malformed {
+                throw NSError(domain: "Bench", code: 2, userInfo: [NSLocalizedDescriptionKey: "基准模式参数无效"])
+            }
+            if launch.synthetic || launch.selfTest || benchLaunch.mode {
                 guard launch.dataRoot != nil, (Bundle.main.bundleIdentifier ?? "").hasPrefix(config.identity.bundleId + ".qa.") else {
                     throw NSError(domain: "NativeQA", code: 1, userInfo: [NSLocalizedDescriptionKey: "自检必须使用独立测试包和指定的新资料目录"])
                 }
@@ -31,8 +39,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             let store = try AccountStore(paths: paths, config: config)
-            let synthetic = launch.synthetic || launch.selfTest
-            let runtime = try AppRuntime(paths: paths, config: config, store: store, synthetic: synthetic, externalFixture: launch.selfTest ? launch.fixtureOrigin : nil)
+            if benchLaunch.mode {
+                try BenchDriver.seedAccounts(store: store, wanted: benchLaunch.accounts)
+            }
+            let synthetic = launch.synthetic || launch.selfTest || benchLaunch.mode
+            let externalFixture: URL? = benchLaunch.mode ? benchLaunch.url : (launch.selfTest ? launch.fixtureOrigin : nil)
+            let runtime = try AppRuntime(
+                paths: paths,
+                config: config,
+                store: store,
+                synthetic: synthetic,
+                externalFixture: externalFixture,
+                benchFixture: benchLaunch.mode ? benchLaunch.url : nil
+            )
             self.runtime = runtime
             shutdownNonce = UUID().uuidString
             let token = randomControlToken()
@@ -52,7 +71,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             windowController = MainWindowController(runtime: runtime)
             windowController?.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
-            if launch.selfTest {
+            if benchLaunch.mode, let output = benchLaunch.output {
+                let driver = try BenchDriver(runtime: runtime, output: output, accountCount: benchLaunch.accounts, fixtureBase: benchLaunch.url!)
+                driver.run { [weak self] code in
+                    self?.testExitCode = code
+                    NSApp.terminate(nil)
+                }
+            } else if launch.selfTest {
                 let manifest = launch.qaManifestPath ?? paths.root.appendingPathComponent("self-test-results.json")
                 let runner = SelfTestRunner(runtime: runtime, paths: paths, manifestPath: manifest, restartProbe: launch.restartProbe)
                 selfTestRunner = runner

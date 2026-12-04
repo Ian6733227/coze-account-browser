@@ -17,6 +17,13 @@ internal static class Program
             return;
         }
         var launch = LaunchOptions.Parse(args);
+        try { BenchLaunchGuard.Validate(launch, args); }
+        catch (Exception ex) when (args.Any(arg => arg.StartsWith("--bench-", StringComparison.Ordinal)))
+        {
+            Console.Error.WriteLine("NATIVE_BENCH_INVALID: " + ex.Message);
+            Environment.Exit(2);
+            return;
+        }
         if (launch.UpdateHelperPlan != null)
         {
             Environment.ExitCode = UpdateHelperEntry.Run(launch.UpdateHelperPlan);
@@ -27,7 +34,8 @@ internal static class Program
         var root = launch.DataRoot ?? DataPaths.DefaultRoot(config.Identity);
         try
         {
-            if (launch.Synthetic)
+            if (launch.BenchMode) root = Path.Combine(root, "state");
+            else if (launch.Synthetic)
             {
                 if (launch.DataRoot == null) throw new InvalidOperationException("合成模式必须指定独立测试目录");
                 var marker = Path.Combine(root, "self-test.marker");
@@ -62,8 +70,11 @@ internal static class Program
             var store = new AccountStore(paths, config);
             var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
             Directory.CreateDirectory(paths.Root);
-            File.WriteAllText(Path.Combine(paths.Root, "ownership-manifest.json"),
-                JsonSerializer.Serialize(new { appId = config.Identity.AppId, root, synthetic = launch.Synthetic, phase = launch.SelfTestPhase }));
+            if (!launch.BenchMode)
+            {
+                File.WriteAllText(Path.Combine(paths.Root, "ownership-manifest.json"),
+                    JsonSerializer.Serialize(new { appId = config.Identity.AppId, root, synthetic = launch.Synthetic, phase = launch.SelfTestPhase }));
+            }
             Application.Run(new MainForm(paths, config, store, token, launch));
         }
         catch (Exception ex)

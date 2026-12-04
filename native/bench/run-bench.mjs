@@ -196,7 +196,21 @@ async function main() {
       const ready = lines.find((l) => l.type === 'bench_ready');
       const unattributed = lines
         .map((s) => s.unattributed_webkit || s.webview2_unattributed)
-        .filter(Boolean);
+        .filter(value => Array.isArray(value) ? value.length > 0 : Boolean(value));
+      const observations = probe.externalSeries ?? [];
+      const consistentBackground = cell.count === 0 || samples.length === SAMPLE_SECONDS &&
+        ready.accounts.every(({id}) => {
+          const initial = samples[0].page?.find(a => a.id === id);
+          const final = samples.at(-1).page?.find(a => a.id === id);
+          return initial && final && final.tick > initial.tick && final.bg > initial.bg;
+        });
+      const processEvidence = observations.length === SAMPLE_SECONDS && samples.every(sample => {
+        const snapshot = observations.find(o => o.second === sample.second);
+        const pids = sample.webview2 ?? sample.electron?.pids ?? [];
+        return snapshot && !snapshot.error && Array.isArray(snapshot.closurePids) &&
+          snapshot.closurePids.includes(probe.pid) && pids.every(p => snapshot.closurePids.includes(p.pid)) &&
+          (!cell.count || (pids.length > 0 && unattributed.length === 0));
+      });
       results.push({
         ...runMeta,
         status: 'ok',
@@ -205,6 +219,9 @@ async function main() {
         samples: samples.length,
         externalPidSeries: probe.externalSeries,
         telemetry: ready?.accounts,
+        viewports: ready.accounts.map(({viewport}) => viewport),
+        consistentBackground,
+        processEvidence,
         firstReadyMs: probe.firstReadyMs ?? null,
         initialNavigations: counts,
         unattributed_webkit: unattributed,
@@ -218,6 +235,18 @@ async function main() {
   }
 
   await fixture.close();
+  for (const row of results.filter(r => r.status === 'ok' && r.stack === 'native')) {
+    const other = results.find(r => r.stack === 'electron' && r.count === row.count && r.profile === row.profile && r.repeat === row.repeat);
+    if (other?.status !== 'ok') continue;
+    const geometry = list => list.map(v => v && `${v.width}x${v.height}`).sort();
+    const matchedViewport = row.viewports.every(v => v?.width > 0 && v?.height > 0) &&
+      other.viewports.every(v => v?.width > 0 && v?.height > 0) &&
+      JSON.stringify(geometry(row.viewports)) === JSON.stringify(geometry(other.viewports));
+    const matchedWorkload = matchedViewport && row.consistentBackground && other.consistentBackground;
+    const assessment = { matchedViewport, matchedWorkload, wholeProcessComparison: matchedWorkload && row.processEvidence && other.processEvidence };
+    row.pair = assessment;
+    other.pair = assessment;
+  }
   writeOutputs(outDir, manifest, results);
   console.log(`Bench complete: ${outDir}`);
 
@@ -226,7 +255,7 @@ async function main() {
     rmSync(ownedRoot, { recursive: true, force: true });
     console.log(`Cleaned owned root ${ownedRoot}`);
   }
-  const failed = results.some((r) => r.status === 'error');
+  const failed = results.some((r) => r.status === 'error' || !r.pair?.matchedWorkload);
   return failed ? 1 : 0;
 }
 

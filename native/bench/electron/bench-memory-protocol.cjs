@@ -59,7 +59,7 @@ exports.run = async ({ app, browser, store }) => {
   browser.ensure = (id) => originalEnsure(id, selectFixture(id));
   browser.openStartupAccounts();
 
-  const reloadProbe = '({stored:localStorage.getItem("bench-account"),cookie:document.cookie,vis:document.visibilityState})';
+  const reloadProbe = '({stored:localStorage.getItem("bench-account"),cookie:document.cookie,visibility:document.visibilityState,account:window.__benchReady?.account,rows:document.querySelectorAll("#list>.row").length,viewport:{width:innerWidth,height:innerHeight}})';
   let firstReadyAt = null;
   const accounts = await Promise.all(open.map(async account => {
     const id = String(account.id);
@@ -67,6 +67,8 @@ exports.run = async ({ app, browser, store }) => {
     await until(() => !wc.isLoading() && wc.getURL() === selectFixture(id), "load " + id, 60_000);
     const probe = await wc.executeJavaScript(reloadProbe);
     assert.equal(probe.stored, id);
+    assert.equal(probe.account, id);
+    assert.equal(probe.rows, 400);
     assert.ok(probe.cookie.split('; ').includes('bench_account=' + encodeURIComponent(id)));
     if (firstReadyAt === null) {
       firstReadyAt = Date.now();

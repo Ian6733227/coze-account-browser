@@ -95,7 +95,7 @@ internal sealed class MainForm : Form
         _sidebar.SmallImageList = _avatarImages;
         _sidebar.Columns.Add("", SidebarCompactWidth);
         _sidebar.Columns.Add("账号", 180);
-        var titleBar = new Panel { Dock = DockStyle.Top, Height = 36 };
+        var titleBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 36 };
         var title = new Label { Text = Text, AutoSize = true, Padding = new Padding(8, 8, 0, 0) };
         _platformFilter.Items.Add("全部");
         foreach (var (_, label) in _platformsOrdered) _platformFilter.Items.Add(label);
@@ -142,7 +142,8 @@ internal sealed class MainForm : Form
         _overlay.BringToFront();
         Controls.Add(_split);
         Controls.Add(titleBar);
-        _sidebar.MouseDoubleClick += (_, _) => _ = EditSelectedAsync();
+        _sidebar.MouseDoubleClick += (_, e) => ShowAccountMenu(e.Location);
+        InstallAccountLongPress();
         _sidebar.MouseUp += SidebarMouseUp;
         _sidebar.SelectedIndexChanged += (_, _) =>
         {
@@ -228,6 +229,7 @@ internal sealed class MainForm : Form
         if (_sessions.TryGetValue(account.Id, out var s)) return s;
         s = new AccountWebSession(account.Id, account.Platform ?? "coze", _environment!, _launch.Synthetic, FixtureOrigin, _fileChooser, this);
         s.AttachHost(_webHost);
+        s.OnShortcut = HandleShortcut; s.RecognizesShortcut = RecognizesShortcut;
         _sessions[account.Id] = s;
         return s;
     }
@@ -246,7 +248,6 @@ internal sealed class MainForm : Form
         _selected = id;
         foreach (var (aid, session) in _sessions) session.SetSelected(aid == id);
         var current = SessionFor(_store.Get(id));
-        await current.WaitForPageReadyAsync(TimeSpan.FromSeconds(30));
         _store.SetResume(id, current.ActiveView?.Source?.ToString());
         if (!fromSidebar) ReloadSidebar();
         else LayoutTabs();
@@ -490,6 +491,8 @@ internal sealed class MainForm : Form
     private void ScheduleRefreshTimer()
     {
         _refreshTimer?.Stop();
+        _refreshTimer?.Dispose();
+        _refreshTimer = null;
         var mins = _store.Ui.RefreshMinutes;
         if (mins <= 0) return;
         _refreshTimer = new System.Windows.Forms.Timer { Interval = mins * 60_000 };
@@ -597,24 +600,34 @@ internal sealed class MainForm : Form
         finally { SetBusy(false); }
     }
 
-    private void SidebarMouseUp(object? sender, MouseEventArgs e)
-    {
-        var item = _sidebar.GetItemAt(e.X, e.Y);
-        if (item == null) return;
+    private void SidebarMouseUp(object? sender, MouseEventArgs e) { if (e.Button == MouseButtons.Right) ShowAccountMenu(e.Location); }
+    private void ShowAccountMenu(Point point) {
+        if (_busy) return;
+        var item = _sidebar.GetItemAt(point.X, point.Y); if (item == null) return;
         var id = (Guid)item.Tag;
         var menu = new ContextMenuStrip();
-        if (e.Button == MouseButtons.Right)
-        {
-            menu.Items.Add("编辑", null, (_, _) => { item.Selected = true; _ = EditSelectedAsync(); });
-            menu.Items.Add("上移", null, (_, _) => { _store.MoveSidebarAccount(id, "up", _store.Ui.ShowArchived, _selected); ReloadSidebar(); });
-            menu.Items.Add("下移", null, (_, _) => { _store.MoveSidebarAccount(id, "down", _store.Ui.ShowArchived, _selected); ReloadSidebar(); });
-            menu.Items.Add("同步资料", null, (_, _) => _ = SyncProfileOnceAsync(id));
-            menu.Items.Add("暂停", null, (_, _) => { PauseAccount(id); });
-            menu.Items.Add("隐藏/恢复", null, (_, _) => { _store.ToggleArchive(id); ReloadSidebar(); });
-            menu.Items.Add("仅清除登录", null, (_, _) => _ = ClearDataAsync(id));
-            menu.Items.Add("删除", null, (_, _) => _ = DeleteAccountAsync(id));
-            menu.Show(_sidebar, e.Location);
-        }
+        menu.Items.Add("编辑", null, (_, _) => { item.Selected = true; _ = EditSelectedAsync(); });
+        menu.Items.Add("上移", null, (_, _) => { _store.MoveSidebarAccount(id, "up", _store.Ui.ShowArchived, _selected); ReloadSidebar(); });
+        menu.Items.Add("下移", null, (_, _) => { _store.MoveSidebarAccount(id, "down", _store.Ui.ShowArchived, _selected); ReloadSidebar(); });
+        menu.Items.Add("同步资料", null, (_, _) => _ = SyncProfileOnceAsync(id));
+        menu.Items.Add("暂停", null, (_, _) => PauseAccount(id));
+        menu.Items.Add("隐藏/恢复", null, (_, _) => { _store.ToggleArchive(id); ReloadSidebar(); });
+        menu.Items.Add("仅清除登录", null, (_, _) => _ = ClearDataAsync(id));
+        menu.Items.Add("删除", null, (_, _) => _ = DeleteAccountAsync(id));
+        menu.Show(_sidebar, point);
+    }
+    private void InstallAccountLongPress() {
+        var timer = new System.Windows.Forms.Timer { Interval = 600 }; var origin = Point.Empty;
+        _sidebar.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) { origin = e.Location; timer.Start(); } };
+        _sidebar.MouseMove += (_, e) => { if (Math.Abs(e.X - origin.X) + Math.Abs(e.Y - origin.Y) > 6) timer.Stop(); };
+        _sidebar.MouseUp += (_, _) => timer.Stop();
+        timer.Tick += (_, _) => { timer.Stop(); ShowAccountMenu(origin); };
+        _sidebar.Disposed += (_, _) => timer.Dispose();
+        _sidebar.KeyDown += (_, e) => {
+            if ((e.KeyCode == Keys.Apps || (e.Shift && e.KeyCode == Keys.F10)) && _sidebar.SelectedItems.Count > 0) {
+                var rect = _sidebar.SelectedItems[0].Bounds; ShowAccountMenu(new Point(rect.Left + 8, rect.Top + 8)); e.SuppressKeyPress = true;
+            }
+        };
     }
 
     private void TabsContextMenu(object? sender, MouseEventArgs e)
@@ -654,6 +667,11 @@ internal sealed class MainForm : Form
             var account = _store.Get(id);
             var platform = account.Platform ?? "coze";
             if (!_sessions.TryGetValue(id, out var session) || !_config.ProfileScripts.TryGetValue(platform, out var script)) return;
+            if (!_launch.Synthetic) {
+                var location = session.ActiveView?.Source;
+                var home = new Uri(_config.Platforms[platform].Home);
+                if (location == null || location.Scheme != "https" || !location.IsDefaultPort || location.Host != home.Host) return;
+            }
             // Fixed per-platform readers only; this is not an arbitrary JavaScript IPC API.
             var result = await session.ReadProfileAsync(script);
             if (result == null) return;
@@ -675,7 +693,7 @@ internal sealed class MainForm : Form
         {
             if (MessageBox.Show(this, "仅清除该账号登录资料？其它账号不受影响。", "确认", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
                 return;
-            if (!_sessions.TryGetValue(id, out var session)) throw new InvalidOperationException("会话不存在");
+            var session = SessionFor(_store.Get(id));
             await session.ClearProfileAsync();
             var account = _store.Get(id);
             await SessionFor(account).EnsurePrimaryAsync(HomeUrl(account.Platform ?? "coze", id));
@@ -695,7 +713,7 @@ internal sealed class MainForm : Form
             var account = _store.Get(id);
             if (MessageBox.Show(this, $"删除 #{_store.AccountNumber(id)} {account.Name}？", "确认", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
                 return;
-            if (!_sessions.TryGetValue(id, out var session)) throw new InvalidOperationException("会话不存在");
+            var session = SessionFor(_store.Get(id));
             await session.ClearProfileAsync();
             _sessions.Remove(id);
             _store.Remove(id);
@@ -718,14 +736,31 @@ internal sealed class MainForm : Form
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 
-    private void MainForm_KeyDown(object? sender, KeyEventArgs e)
-    {
-        if (_busy || _selected == null || !_sessions.TryGetValue(_selected.Value, out var session)) return;
-        var v = session.ActiveView?.CoreWebView2;
-        if (v == null) return;
-        if (e.Control && e.KeyCode == Keys.R) { v.Reload(); e.Handled = true; }
-        if (e.Control && e.KeyCode == Keys.Left) { v.GoBack(); e.Handled = true; }
-        if (e.Control && e.KeyCode == Keys.Right) { v.GoForward(); e.Handled = true; }
+    private bool RecognizesShortcut(Keys keys) {
+        var key = keys & Keys.KeyCode; var modifiers = keys & Keys.Modifiers;
+        if (modifiers == Keys.Control && key >= Keys.D1 && key <= Keys.D9) return true;
+        if (modifiers == Keys.Control && new[] { Keys.R, Keys.W, Keys.Add, Keys.Subtract, Keys.Oemplus, Keys.OemMinus, Keys.D0, Keys.Home }.Contains(key)) return true;
+        return modifiers == Keys.Alt && key is Keys.Left or Keys.Right;
+    }
+    private void MainForm_KeyDown(object? sender, KeyEventArgs e) {
+        if (RecognizesShortcut(e.KeyData)) { HandleShortcut(e.KeyData); e.SuppressKeyPress = true; }
+    }
+    private void HandleShortcut(Keys keys) {
+        if (_busy) return;
+        var key = keys & Keys.KeyCode; var modifiers = keys & Keys.Modifiers;
+        if (modifiers == Keys.Control && key >= Keys.D1 && key <= Keys.D9) {
+            var number = (int)key - (int)Keys.D1;
+            if (number < _store.Accounts.Count && !_store.Accounts[number].Archived) _ = SelectAccountAsync(_store.Accounts[number].Id, false);
+            return;
+        }
+        if (_selected == null || !_sessions.TryGetValue(_selected.Value, out var session) || session.ActiveView?.CoreWebView2 is not { } web) return;
+        if (modifiers == Keys.Alt) { if (key == Keys.Left && web.CanGoBack) web.GoBack(); if (key == Keys.Right && web.CanGoForward) web.GoForward(); return; }
+        if (key == Keys.R) web.Reload();
+        else if (key == Keys.W) { var tab = session.TabSnapshots(_store.Get(_selected.Value).Platform ?? "coze").FirstOrDefault(t => t.GetValueOrDefault("active") is true); if (tab != null) { session.CloseTab(tab["id"]!.ToString()!); LayoutTabs(); } }
+        else if (key is Keys.Add or Keys.Oemplus) session.ActiveView!.ZoomFactor = Math.Min(2, session.ActiveView.ZoomFactor + 0.1);
+        else if (key is Keys.Subtract or Keys.OemMinus) session.ActiveView!.ZoomFactor = Math.Max(0.5, session.ActiveView.ZoomFactor - 0.1);
+        else if (key == Keys.D0) session.ActiveView!.ZoomFactor = 1;
+        else if (key == Keys.Home) web.Navigate(HomeUrl(_store.Get(_selected.Value).Platform ?? "coze", _selected.Value));
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)

@@ -49,6 +49,8 @@ internal sealed class AccountWebSession
     private bool _isSelectedAccount;
     private Control? _host;
     public AccountQaMetrics Qa { get; } = new();
+    public Action<Keys>? OnShortcut { get; set; }
+    public Func<Keys, bool>? RecognizesShortcut { get; set; }
 
     public AccountWebSession(Guid accountId, string platform, CoreWebView2Environment environment, bool synthetic, string? fixtureOrigin, IWebFileChooser files, Form? owner)
     {
@@ -72,8 +74,8 @@ internal sealed class AccountWebSession
 
     public async Task EnsurePrimaryAsync(string url)
     {
+        IsPaused = false;
         if (_tabs.Count == 0) await OpenTabAsync(url, primary: true, tabId: null);
-        else if (_activeTabId != null) await WaitForPageReadyAsync(TimeSpan.FromSeconds(45));
     }
 
     public async Task WaitForPageReadyAsync(TimeSpan timeout)
@@ -128,21 +130,45 @@ internal sealed class AccountWebSession
             Layout();
             return;
         }
-        var view = new WebView2 { Dock = DockStyle.Fill, Visible = false };
-        var options = _environment.CreateCoreWebView2ControllerOptions();
-        options.ProfileName = _accountId.ToString("D").ToLowerInvariant();
-        await view.EnsureCoreWebView2Async(_environment, options);
-        var entry = new TabEntry { Id = tabId ?? Guid.NewGuid().ToString(), View = view, Primary = primary };
-        if (view.CoreWebView2 != null) Wire(view, entry);
-        _tabs.Add(entry);
-        _activeTabId = entry.Id;
-        view.CoreWebView2!.Navigate(url);
-        if (_host != null) _host.Controls.Add(view);
+        var entry = await CreateTabAsync(primary, tabId);
+        entry.View.CoreWebView2!.Navigate(url);
         Layout();
+    }
+
+    private async Task<TabEntry> CreateTabAsync(bool primary, string? tabId) {
+        if (_tabs.Count >= 32) throw new InvalidOperationException("该账号页面过多，请先关闭不用的页面。");
+        var view = new WebView2 { Dock = DockStyle.Fill, Visible = false };
+        if (_host == null) throw new InvalidOperationException("网页容器未连接");
+        _host.Controls.Add(view);
+        view.CreateControl();
+        try {
+            var options = _environment.CreateCoreWebView2ControllerOptions();
+            options.ProfileName = _accountId.ToString("D").ToLowerInvariant();
+            await view.EnsureCoreWebView2Async(_environment, options);
+            var entry = new TabEntry { Id = tabId ?? Guid.NewGuid().ToString(), View = view, Primary = primary };
+            Wire(view, entry);
+            _tabs.Add(entry); _activeTabId = entry.Id;
+            return entry;
+        } catch { view.Dispose(); throw; }
     }
 
     private void Wire(WebView2 view, TabEntry entry)
     {
+        view.AcceleratorKeyPressed += (_, e) => {
+            if (e.KeyEventKind is not (CoreWebView2KeyEventKind.KeyDown or CoreWebView2KeyEventKind.SystemKeyDown)) return;
+            var keys = (Keys)e.VirtualKey | Control.ModifierKeys;
+            if (RecognizesShortcut?.Invoke(keys) != true) return;
+            e.Handled = true;
+            view.BeginInvoke(new Action(() => OnShortcut?.Invoke(keys)));
+        };
+        if (_synthetic) {
+            view.CoreWebView2!.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            view.CoreWebView2.WebResourceRequested += (_, e) => {
+                if (!FixtureNetworkGate.IsAllowedNavigation(Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var u) ? u : null, true, _fixtureOrigin)) {
+                    e.Response = _environment.CreateWebResourceResponse(new MemoryStream(), 403, "Synthetic fixture only", "Content-Type: text/plain");
+                }
+            };
+        }
         view.CoreWebView2!.NavigationStarting += (_, e) =>
         {
             if (!FixtureNetworkGate.IsAllowedNavigation(Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) ? u : null, _synthetic, _fixtureOrigin))
@@ -185,7 +211,9 @@ internal sealed class AccountWebSession
                     return;
                 }
                 e.Handled = true;
-                await OpenTabAsync(e.Uri, false, null);
+                var child = await CreateTabAsync(false, null);
+                e.NewWindow = child.View.CoreWebView2;
+                Layout();
             }
             finally { deferral.Complete(); }
         };
@@ -231,7 +259,7 @@ internal sealed class AccountWebSession
     public void CloseTab(string tabId)
     {
         var tab = _tabs.FirstOrDefault(t => t.Id == tabId);
-        if (tab == null || (tab.Primary && _tabs.Count == 1)) return;
+        if (tab == null || tab.Primary) return;
         tab.View.Dispose();
         _tabs.Remove(tab);
         if (_activeTabId == tabId) _activeTabId = _tabs.FirstOrDefault()?.Id;
@@ -277,6 +305,7 @@ internal sealed class AccountWebSession
         var options = _environment.CreateCoreWebView2ControllerOptions();
         options.ProfileName = _accountId.ToString("D").ToLowerInvariant();
         using var tmp = new WebView2();
+        _host?.Controls.Add(tmp); tmp.CreateControl();
         await tmp.EnsureCoreWebView2Async(_environment, options);
         await tmp.CoreWebView2!.Profile.ClearBrowsingDataAsync();
         IsPaused = false;

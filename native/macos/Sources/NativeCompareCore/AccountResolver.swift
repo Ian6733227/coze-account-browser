@@ -27,7 +27,7 @@ public enum AccountResolver {
         guard !raw.isEmpty, raw.count <= 80 else {
             throw ControlError(code: .invalidAccount, message: "请使用账号编号、固定ID或名称。")
         }
-        if let number = Int(raw), number >= 1, number <= store.accounts.count {
+        if raw.range(of: #"^[1-9]\d*$"#, options: .regularExpression) != nil, let number = Int(raw), number >= 1, number <= store.accounts.count {
             return store.accounts[number - 1]
         }
         if let uuid = UUID(uuidString: raw), let found = store.accounts.first(where: { $0.id == uuid }) {

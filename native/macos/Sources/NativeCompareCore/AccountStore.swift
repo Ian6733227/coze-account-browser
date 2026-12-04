@@ -278,7 +278,7 @@ public final class AccountStore: @unchecked Sendable {
         var seen = Set<String>()
         return try accounts.map { account in
             let id = account.id.uuidString.lowercased()
-            guard UUID(uuidString: account.id.uuidString) != nil,
+            guard account.id != UUID(uuidString: "00000000-0000-0000-0000-000000000000")!,
                   !seen.contains(id),
                   !account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   account.name.count <= 80 else { throw StoreError.invalidAccount }
@@ -290,14 +290,21 @@ public final class AccountStore: @unchecked Sendable {
 
 public enum AtomicFileWriter {
     public static func write(_ data: Data, to url: URL) throws {
+        let fm = FileManager.default
         let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let tmp = dir.appendingPathComponent(".tmp.\(ProcessInfo.processInfo.processIdentifier).\(url.lastPathComponent)")
-        try data.write(to: tmp, options: .atomic)
-        if FileManager.default.fileExists(atPath: url.path) {
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
-        } else {
-            try FileManager.default.moveItem(at: tmp, to: url)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let attrs = try? fm.attributesOfItem(atPath: url.path) {
+            guard attrs[.type] as? FileAttributeType == .typeRegular,
+                  (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else { throw POSIXError(.EISDIR) }
         }
+        let tmp = dir.appendingPathComponent(".tmp.\(UUID().uuidString).\(url.lastPathComponent)")
+        let fd = open(tmp.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close(); try? fm.removeItem(at: tmp) }
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+        try handle.close()
+        guard rename(tmp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 }

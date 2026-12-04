@@ -10,12 +10,12 @@ public class FailureProtectionTests
         var root = Path.Combine(Path.GetTempPath(), "native-save-failure-" + Guid.NewGuid().ToString("N"));
         var config = SharedConfig.Load(); var paths = new DataPaths(root, config.Identity);
         try {
-            var store = new AccountStore(paths, config); var original = JsonSerializer.Serialize(store.Accounts);
+            var store = new AccountStore(paths, config); var original = JsonSerializer.Serialize(store.Accounts); var originalBytes = File.ReadAllText(paths.AccountsFile);
             File.Move(paths.AccountsFile, paths.AccountsFile + ".original"); Directory.CreateDirectory(paths.AccountsFile);
             var failure = Record.Exception(() => store.Edit(store.Accounts[0].Id, "should not commit", "", false, null, null));
             Assert.True(failure is IOException or UnauthorizedAccessException);
             Assert.Equal(original, JsonSerializer.Serialize(store.Accounts));
-            Assert.Equal(original.Trim(), File.ReadAllText(paths.AccountsFile + ".original").Trim());
+            Assert.Equal(originalBytes, File.ReadAllText(paths.AccountsFile + ".original"));
         } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
     [Fact]

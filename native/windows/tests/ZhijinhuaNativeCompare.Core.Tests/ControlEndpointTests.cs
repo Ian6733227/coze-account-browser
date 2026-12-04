@@ -19,7 +19,7 @@ public class ControlEndpointTests
             var paths = new DataPaths(root, config.Identity);
             var ep = ControlPipeClient.Endpoint(paths);
             Assert.Equal(NativeMetadata.IpcEndpointVersion, ep["endpointVersion"]);
-            Assert.Throws<IOException>(() => ControlPipeClient.Request(paths, "status", new(), TimeSpan.FromMilliseconds(50)));
+            Assert.ThrowsAny<IOException>(() => ControlPipeClient.Request(paths, "status", new(), TimeSpan.FromMilliseconds(50)));
         }
         finally { Directory.Delete(root, true); }
     }

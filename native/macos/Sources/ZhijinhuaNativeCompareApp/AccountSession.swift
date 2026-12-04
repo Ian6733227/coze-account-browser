@@ -88,6 +88,7 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
 
     @discardableResult
     func openTab(url: String) -> Bool {
+        guard tabs.count < 32 else { lastError = "该账号页面过多，请先关闭不用的页面。"; return false }
         if let existing = tabs.first(where: { $0.webView.url?.absoluteString == url }) {
             activeTabId = existing.id
             layoutTabs()
@@ -102,7 +103,7 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     }
 
     func closeTab(_ tabId: String) {
-        guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        guard let idx = tabs.firstIndex(where: { $0.id == tabId }), !tabs[idx].primary else { return }
         let tab = tabs.remove(at: idx)
         tab.webView.removeFromSuperview()
         if activeTabId == tabId { activeTabId = tabs.last?.id }
@@ -168,6 +169,10 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     func syncProfile(platform: String, synthetic: Bool, completion: @escaping (String?, String?) -> Void) {
         guard !profileSyncInFlight, let webView = currentWebView(), !webView.isLoading,
               let script = config.profileScripts[platform] else { completion(nil, nil); return }
+        if !synthetic {
+            guard let url = webView.url, let home = URL(string: config.platforms[platform]?.home ?? ""),
+                  url.scheme == "https", url.port == nil, url.host == home.host else { completion(nil, nil); return }
+        }
         profileSyncInFlight = true
         webView.callAsyncJavaScript("return await (" + script + ");", arguments: [:], in: nil, in: .page) { [weak self] result in
             self?.profileSyncInFlight = false
@@ -245,6 +250,7 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard tabs.count < 32 else { return nil }
         configuration.websiteDataStore = dataStore
         let popup = WKWebView(frame: webView.frame, configuration: configuration)
         popup.navigationDelegate = self

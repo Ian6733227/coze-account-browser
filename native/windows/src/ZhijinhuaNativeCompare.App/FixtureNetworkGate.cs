@@ -5,6 +5,7 @@ internal static class FixtureNetworkGate
     public static bool IsAllowedNavigation(Uri? uri, bool synthetic, string? fixtureOrigin)
     {
         if (uri == null) return false;
+        if (uri.AbsoluteUri == "about:blank") return true;
         if (!synthetic)
         {
             if (uri.Scheme is not ("https" or "http")) return false;
@@ -15,6 +16,6 @@ internal static class FixtureNetworkGate
         if (!string.Equals(uri.Scheme, origin.Scheme, StringComparison.OrdinalIgnoreCase)) return false;
         if (!string.Equals(uri.Host, origin.Host, StringComparison.OrdinalIgnoreCase)) return false;
         if (uri.Port != origin.Port) return false;
-        return uri.AbsolutePath.StartsWith("/fixture/", StringComparison.OrdinalIgnoreCase);
+        return true; // exact loopback origin; fixtures may include /passport and /bench paths
     }
 }

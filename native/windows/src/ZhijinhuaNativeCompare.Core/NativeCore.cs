@@ -242,6 +242,7 @@ public sealed class ResumePointer
 
 public sealed class AccountStore
 {
+    private static readonly JsonSerializerOptions StoreOptions = new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly DataPaths _paths;
     private readonly SharedConfig _config;
     private string? _committedAccounts;
@@ -255,18 +256,18 @@ public sealed class AccountStore
         _config = config;
         paths.EnsureRoot();
         if (File.Exists(paths.AccountsFile))
-            Accounts = Validate(JsonSerializer.Deserialize<List<AccountRecord>>(File.ReadAllText(paths.AccountsFile)) ?? throw new InvalidOperationException());
+            Accounts = Validate(JsonSerializer.Deserialize<List<AccountRecord>>(File.ReadAllText(paths.AccountsFile), StoreOptions) ?? throw new InvalidOperationException());
         else
         {
             Accounts = Enumerable.Range(1, 5).Select(i => new AccountRecord { Id = Guid.NewGuid(), Name = $"扣子账号 {i}" }).ToList();
             Save(Accounts);
         }
         Ui = File.Exists(paths.UiStateFile)
-            ? JsonSerializer.Deserialize<UIState>(File.ReadAllText(paths.UiStateFile)) ?? new UIState()
+            ? JsonSerializer.Deserialize<UIState>(File.ReadAllText(paths.UiStateFile), StoreOptions) ?? new UIState()
             : new UIState();
         Ui = NormalizeUi(Ui);
-        _committedAccounts = JsonSerializer.Serialize(Accounts);
-        _committedUi = JsonSerializer.Serialize(Ui);
+        _committedAccounts = JsonSerializer.Serialize(Accounts, StoreOptions);
+        _committedUi = JsonSerializer.Serialize(Ui, StoreOptions);
     }
 
     public List<AccountRecord> OrderedAccounts()
@@ -389,20 +390,20 @@ public sealed class AccountStore
     {
         try {
             var validated = Validate(accounts);
-            var text = JsonSerializer.Serialize(validated);
+            var text = JsonSerializer.Serialize(validated, StoreOptions);
             AtomicWrite.WriteText(_paths.AccountsFile, text + "\n");
             Accounts = validated; _committedAccounts = text;
         } catch {
-            if (_committedAccounts != null) Accounts = JsonSerializer.Deserialize<List<AccountRecord>>(_committedAccounts)!;
+            if (_committedAccounts != null) Accounts = JsonSerializer.Deserialize<List<AccountRecord>>(_committedAccounts, StoreOptions)!;
             throw;
         }
     }
     private void PersistUi() {
         try {
-            var text = JsonSerializer.Serialize(Ui);
+            var text = JsonSerializer.Serialize(Ui, StoreOptions);
             AtomicWrite.WriteText(_paths.UiStateFile, text + "\n"); _committedUi = text;
         } catch {
-            if (_committedUi != null) Ui = JsonSerializer.Deserialize<UIState>(_committedUi)!;
+            if (_committedUi != null) Ui = JsonSerializer.Deserialize<UIState>(_committedUi, StoreOptions)!;
             throw;
         }
     }
@@ -426,7 +427,7 @@ public sealed class AccountStore
         foreach (var a in accounts)
         {
             var id = a.Id.ToString().ToLowerInvariant();
-            if (string.IsNullOrWhiteSpace(a.Name) || a.Name.Length > 80 || !seen.Add(id))
+            if (a.Id == Guid.Empty || string.IsNullOrWhiteSpace(a.Name) || a.Name.Length > 80 || !seen.Add(id))
                 throw new InvalidOperationException("账号记录无效");
         }
         return accounts;

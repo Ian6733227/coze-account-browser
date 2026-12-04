@@ -335,8 +335,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard let id = runtime.selectedAccountId, let account = try? runtime.store.get(id), let session = runtime.sessionById(id) else { return }
         session.navigateCurrent(to: runtime.navigationHome(platform: account.platform ?? "coze", accountId: id))
     }
-    @objc func zoomIn() { activeSession?.applyZoom(min(3, (activeSession?.currentWebView()?.pageZoom ?? 1) * 1.1)) }
-    @objc func zoomOut() { activeSession?.applyZoom(max(0.5, (activeSession?.currentWebView()?.pageZoom ?? 1) / 1.1)) }
+    @objc func zoomIn() { activeSession?.applyZoom(min(2, (activeSession?.currentWebView()?.pageZoom ?? 1) + 0.1)) }
+    @objc func zoomOut() { activeSession?.applyZoom(max(0.5, (activeSession?.currentWebView()?.pageZoom ?? 1) - 0.1)) }
     @objc func resetZoom() { activeSession?.applyZoom(1) }
     private var activeSession: AccountSession? { runtime.selectedAccountId.flatMap { runtime.sessionById($0) } }
     func installApplicationMenu() {
@@ -350,7 +350,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             ("平台首页", #selector(homePage), "h"), ("放大", #selector(zoomIn), "="),
             ("缩小", #selector(zoomOut), "-"), ("实际大小", #selector(resetZoom), "0")]
         for (label, action, key) in entries { let command = view.addItem(withTitle: label, action: action, keyEquivalent: key); command.target = self }
+        let accounts = NSMenu(title: "账号")
+        let accountsItem = NSMenuItem(title: "账号", action: nil, keyEquivalent: ""); accountsItem.submenu = accounts; main.addItem(accountsItem)
+        for index in 1...9 {
+            let item = accounts.addItem(withTitle: "切换账号 \(index)", action: #selector(switchNumberedAccount(_:)), keyEquivalent: String(index))
+            item.tag = index; item.target = self
+        }
         NSApp.mainMenu = main
+    }
+
+    @objc private func switchNumberedAccount(_ sender: NSMenuItem) {
+        guard !runtime.isBusy, runtime.store.accounts.indices.contains(sender.tag - 1) else { return }
+        let account = runtime.store.accounts[sender.tag - 1]
+        if !account.archived { runtime.select(accountId: account.id) }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -363,8 +375,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             case "r": session.reload(); return
             case "[": session.goBack(); return
             case "]": session.goForward(); return
-            case "=": session.applyZoom((session.currentWebView()?.pageZoom ?? 1) * 1.1); return
-            case "-": session.applyZoom(max(0.5, (session.currentWebView()?.pageZoom ?? 1) * 0.9)); return
+            case "=": session.applyZoom(min(2, (session.currentWebView()?.pageZoom ?? 1) + 0.1)); return
+            case "-": session.applyZoom(max(0.5, (session.currentWebView()?.pageZoom ?? 1) - 0.1)); return
             default: break
             }
         }

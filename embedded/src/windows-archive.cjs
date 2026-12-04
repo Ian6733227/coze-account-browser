@@ -15,7 +15,7 @@ function archiveManifestHash(archive, data) {
     `$z=[IO.Compression.ZipFile]::OpenRead(${q});try{` +
     `$entries=@($z.Entries|Where-Object {$_.FullName.Replace('\\','/') -eq '${entry}'});` +
     `if($entries.Count -ne 1 -or $entries[0].Length -gt 1048576){throw 'Invalid manifest entry'};` +
-    `$s=$entries[0].Open();$m=New-Object IO.MemoryStream;try{$s.CopyTo($m);[Convert]::ToBase64String($m.ToArray())}finally{$s.Dispose();$m.Dispose()}` +
+    `$s=$entries[0].Open();$m=New-Object System.IO.MemoryStream;try{$s.CopyTo($m);[Convert]::ToBase64String($m.ToArray())}finally{$s.Dispose();$m.Dispose()}` +
     `}finally{$z.Dispose()}`;
   const raw = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
     { encoding: 'utf8', timeout: 30000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }).trim();

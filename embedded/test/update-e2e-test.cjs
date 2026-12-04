@@ -1,7 +1,8 @@
 'use strict';
 // Only entered with --self-test and an explicitly isolated --data-root.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
-const {APP_ID,SERVER_FEED}=require('../src/update-protocol.cjs');
+const {APP_ID,platformFeeds}=require('../src/update-protocol.cjs');
+const {serverFeed:SERVER_FEED,platform,arch}=platformFeeds();
 exports.run=async({app,browser,store,updater,root})=>{
   const done=path.join(root,'e2e-next.json');
   if(process.argv.includes('--update-e2e-check')){
@@ -12,8 +13,8 @@ exports.run=async({app,browser,store,updater,root})=>{
   }
   for(const a of store.accounts)await browser.entry(a.id).session.cookies.set({url:'https://www.coze.cn',name:'upgrade-fixture',value:a.id,expirationDate:Date.now()/1000+86400});
   const cfg=JSON.parse(fs.readFileSync(path.join(root,'e2e-config.json'))),bytes=fs.readFileSync(cfg.archive);
-  const keys=crypto.generateKeyPairSync('ed25519');updater.publicKey=keys.publicKey.export({type:'spki',format:'pem'});
-  const data={schema:1,appId:APP_ID,platform:'darwin',arch:'arm64',version:'2.4.15',size:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),urls:['https://soft.jiunai.tech/download/zhijinhua-ai-workbench-2415']};
+  const keys=cfg.testKeys || crypto.generateKeyPairSync('ed25519');updater.publicKey=cfg.testKeys ? keys.publicKey : keys.publicKey.export({type:'spki',format:'pem'});
+  const data={schema:1,appId:APP_ID,platform,arch,version:'2.4.15',size:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),urls:['https://soft.jiunai.tech/download/zhijinhua-ai-workbench-2415']};
   const payload=Buffer.from(JSON.stringify(data)),envelope={payload:payload.toString('base64'),signature:crypto.sign(null,payload,keys.privateKey).toString('base64')};
   updater.fetch=async url=>url===SERVER_FEED?Response.json(envelope):new Response(bytes);
   updater.testRelaunchArgs=['--self-test','--update-e2e-check','--hidden-test'];

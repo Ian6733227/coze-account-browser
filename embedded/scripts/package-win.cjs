@@ -47,7 +47,7 @@ async function main() {
   const psQuote = value => "'" + value.replace(/'/g, "''") + "'";
   run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
     `Add-Type -AssemblyName System.Drawing;$source=[Drawing.Image]::FromFile(${psQuote(path.join(root,'assets/zhijinhua-app.png'))});` +
-    `$bmp=New-Object Drawing.Bitmap(256,256);$g=[Drawing.Graphics]::FromImage($bmp);try{` +
+    `$bmp=[System.Drawing.Bitmap]::new(256,256);$g=[Drawing.Graphics]::FromImage($bmp);try{` +
     `$g.InterpolationMode=[Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;$g.DrawImage($source,0,0,256,256);` +
     `$bmp.Save(${psQuote(iconPng)},[Drawing.Imaging.ImageFormat]::Png)}finally{$g.Dispose();$bmp.Dispose();$source.Dispose()}`]);
   pngIco(iconPng, ico);

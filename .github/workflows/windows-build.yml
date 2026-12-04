@@ -34,6 +34,8 @@ jobs:
         run: node scripts/package-win.cjs
       - name: Native synthetic check
         run: node scripts/windows-native-check.cjs
+      - name: Native detached update and cookie persistence
+        run: node scripts/windows-update-e2e-run.cjs
       - name: Upload artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -43,3 +45,5 @@ jobs:
             embedded/dist/智进化 AI 聚合工作台-2.4.15-windows-x64.zip
             embedded/dist/build-windows.json
             embedded/dist/windows-check-manifest.json
+            embedded/dist/windows-update-e2e.json
+            embedded/dist/ZhijinhuaAIWorkbench-2.4.15-update-windows-x64.zip

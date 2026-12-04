@@ -41,18 +41,26 @@ const machine = pe.readUInt16LE(pe.readUInt32LE(0x3c) + 4);
 records.push({ name: 'pe_amd64', ok: machine === 0x8664, machine: '0x' + machine.toString(16), command: 'read PE header' });
 if (machine !== 0x8664) process.exit(1);
 
-const dataRoot = path.join(os.tmpdir(), 'coze-win-accept-' + crypto.randomUUID());
-fs.mkdirSync(dataRoot, { recursive: true });
-const self = runStep('self_test_packaged', exe, [
-  '--self-test', '--hidden-test', '--data-root', dataRoot, '--windows-packaged-acceptance'
-], { timeout: 240000, env: { ...process.env } });
-
-if (self.status !== 0) {
-  fs.writeFileSync(manifestOut, JSON.stringify({ platform: process.platform, arch: process.arch, records, dataRoot }, null, 2));
-  process.exit(self.status || 1);
+function guiSuite(name, flags, phases = 1) {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coze-win-accept-'));
+  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
+  for (let phase = 1; phase <= phases; phase++) {
+    const result = runStep(`${name}_${phase}`, exe, [
+      '--self-test', '--hidden-test', '--data-root', dataRoot, ...flags
+    ], { timeout: 240000, env });
+    if (result.status !== 0) return;
+  }
+  fs.rmSync(dataRoot, { recursive: true, force: true });
 }
-
-try { fs.rmSync(dataRoot, { recursive: true, force: true }); } catch { /* preserve evidence path in manifest */ }
+guiSuite('sessions_and_cold_restart', [], 2);
+guiSuite('windows_cli_and_minimize', ['--windows-packaged-acceptance']);
+guiSuite('themes', ['--theme-acceptance']);
+guiSuite('batch_refresh', ['--refresh-acceptance']);
+guiSuite('platforms', ['--platform-acceptance']);
+if (process.argv.includes('--update-e2e')) {
+  // Run as a separate command below; the asynchronous helper must be awaited.
+  throw new Error('Use windows-update-e2e-run.cjs for detached update acceptance.');
+}
 
 fs.writeFileSync(manifestOut, JSON.stringify({
   platform: process.platform, arch: process.arch, node: process.version,

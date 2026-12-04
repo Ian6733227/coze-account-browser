@@ -69,6 +69,8 @@ internal sealed class SelfTestRunner
                 results.Add(new("clear_affects_only_target_store", lifecycle.Clear, "temporary WebView2 profile"));
                 results.Add(new("refresh_all_open_pages", await _form.VerifyRefreshAllAsync(),
                     "all open primary fixture documents show a new navigation time origin"));
+                results.Add(new("attachment_download", await _form.VerifyAttachmentDownloadAsync(),
+                    "downloaded attachment bytes match inside the test profile"));
             }
         }
         var code = results.Any(r => !r.Ok) ? 11 : 0;

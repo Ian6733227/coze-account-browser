@@ -283,6 +283,18 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         download.delegate = self
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        let http = navigationResponse.response as? HTTPURLResponse
+        let disposition = http?.value(forHTTPHeaderField: "Content-Disposition")?.split(separator: ";").first
+        let attachment = disposition?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"
+        decisionHandler(attachment || (navigationResponse.isForMainFrame && !navigationResponse.canShowMIMEType) ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
         if syntheticBase != nil {
             completionHandler(paths.root.appendingPathComponent("qa-download-\(UUID().uuidString).bin"))

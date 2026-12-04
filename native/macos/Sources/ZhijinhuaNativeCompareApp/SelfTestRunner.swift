@@ -77,6 +77,8 @@ import NativeCompareCore
             let actual = try await js(runtime.sessionById(account.id)!, "localStorage.getItem('isolation-probe')") as? String
             record("shared_origin_isolation_\(runtime.store.accountNumber(for: account.id)!)", actual == account.id.uuidString.lowercased(), "same key, same origin, separate data store")
         }
+        let delayed = await sendDelayedInvalidFrame()
+        record("cli_waits_for_delayed_client_frame", delayed, "the accepted socket remains open while the client prepares its request")
         let status = try await ipc("status")
         record("cli_status", status["ok"] as? Bool == true, "live socket roundtrip")
         let bad = try await ipc("switch", ["account": "not-a-real-account-名称🙂"])
@@ -99,6 +101,43 @@ import NativeCompareCore
             try await exercisePopup(accounts[0])
             try await exercisePauseAndClear(accounts[0], unaffected: accounts[1])
             try await exerciseRefreshAll(accounts)
+            try await exerciseDownload(accounts[0])
+        }
+    }
+
+    private func sendDelayedInvalidFrame() async -> Bool {
+        let path = paths.controlSocket.path
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                func exerciseSocket() -> Bool {
+                    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+                    guard fd >= 0 else { return false }
+                    defer { close(fd) }
+                    var noSignal: Int32 = 1
+                    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+                    var limit = timeval(tv_sec: 3, tv_usec: 0)
+                    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+                    var address = sockaddr_un()
+                    address.sun_family = sa_family_t(AF_UNIX)
+                    _ = withUnsafeMutablePointer(to: &address.sun_path.0) { dst in
+                        path.withCString { strncpy(dst, $0, 103) }
+                    }
+                    let connected = withUnsafePointer(to: &address) {
+                        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                            Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+                        }
+                    }
+                    guard connected else { return false }
+                    usleep(150_000)
+                    let invalid = Array("{\"unexpected\":1}\n".utf8)
+                    guard invalid.withUnsafeBytes({ write(fd, $0.baseAddress, $0.count) }) == invalid.count else { return false }
+                    var bytes = [UInt8](repeating: 0, count: 2048)
+                    let count = read(fd, &bytes, bytes.count)
+                    guard count > 0 else { return false }
+                    return String(decoding: bytes.prefix(count), as: UTF8.self).contains("INVALID_REQUEST")
+                }
+                continuation.resume(returning: exerciseSocket())
+            }
         }
     }
 
@@ -194,6 +233,30 @@ import NativeCompareCore
             if !pending.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
         }
         record("refresh_all_open_pages", pending.isEmpty, "\(original.count - pending.count)/\(original.count) fixture documents reloaded")
+    }
+
+    private func exerciseDownload(_ account: AccountRecord) async throws {
+        guard let session = runtime.sessionById(account.id), let web = session.currentWebView(),
+              let url = runtime.fixtureOrigin?.appendingPathComponent("fixture/download") else {
+            record("attachment_download", false, "missing loopback fixture or web view")
+            return
+        }
+        func outputs() throws -> [URL] {
+            try FileManager.default.contentsOfDirectory(at: paths.root, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix("qa-download-") }
+        }
+        let before = Set(try outputs())
+        web.load(URLRequest(url: url))
+        let deadline = ProcessInfo.processInfo.systemUptime + 12
+        let expected = Data("native-compare-download-fixture".utf8)
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if try outputs().contains(where: { !before.contains($0) && (try? Data(contentsOf: $0)) == expected }) {
+                record("attachment_download", true, "downloaded attachment bytes match inside the test profile")
+                return
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        record("attachment_download", false, "expected bytes were not saved")
     }
 
     private func executable(_ args: [String]) async throws -> (Int32, [String: Any]) {

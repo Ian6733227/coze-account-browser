@@ -86,6 +86,10 @@ public final class ControlServer {
     private func serve(clientFD: Int32) {
         defer { close(clientFD) }
         suppressBrokenPipeSignal(clientFD)
+        // Accepted sockets can inherit O_NONBLOCK on Darwin. A client has not
+        // necessarily written its request by the time the server accepts it.
+        let flags = fcntl(clientFD, F_GETFL)
+        guard flags >= 0, fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK) == 0 else { return }
         var tv = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -97,7 +101,7 @@ public final class ControlServer {
             if n > 0 {
                 received.append(contentsOf: chunk.prefix(n))
                 if received.contains(0x0A) { break }
-            } else { break }
+            } else if n == 0 || errno != EINTR { break }
             if DispatchTime.now() > deadline { break }
         }
         let response: ControlResponse
@@ -110,7 +114,7 @@ public final class ControlServer {
         let data = ControlJSON.encodeResponse(response)
         var payload = data
         payload.append(0x0A)
-        _ = payload.withUnsafeBytes { write(clientFD, $0.baseAddress, $0.count) }
+        try? writeAll(payload, to: clientFD)
     }
 
     private func process(line: Data) -> ControlResponse {
@@ -182,11 +186,8 @@ public enum ControlClient {
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard connectResult == 0 else { throw POSIXError(.ECONNREFUSED) }
-        try payload.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            if write(fd, base, raw.count) != raw.count { throw POSIXError(.EIO) }
-        }
+        guard connectResult == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ECONNREFUSED) }
+        try writeAll(payload, to: fd)
         var received = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         let deadline = Date().addingTimeInterval(timeout)
@@ -195,7 +196,7 @@ public enum ControlClient {
             if n > 0 {
                 received.append(contentsOf: chunk.prefix(n))
                 if received.contains(0x0A) { break }
-            } else { break }
+            } else if n == 0 || errno != EINTR { break }
         }
         guard let newline = received.firstIndex(of: 0x0A) else {
             throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "响应超时"])
@@ -209,6 +210,20 @@ public enum ControlClient {
         return reply
     }
 }
+
+private func writeAll(_ payload: Data, to fd: Int32) throws {
+    try payload.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+        guard let base = bytes.baseAddress else { return }
+        var written = 0
+        while written < bytes.count {
+            let size = write(fd, base.advanced(by: written), bytes.count - written)
+            if size < 0 && errno == EINTR { continue }
+            guard size > 0 else { throw POSIXError(size < 0 ? POSIXErrorCode(rawValue: errno) ?? .EIO : .EIO) }
+            written += size
+        }
+    }
+}
+
 /// A CLI client can time out or close before the server sends its reply.
 /// A failed write must stay local to that socket instead of terminating the app.
 private func suppressBrokenPipeSignal(_ fd: Int32) {

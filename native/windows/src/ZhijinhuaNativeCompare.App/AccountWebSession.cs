@@ -25,6 +25,13 @@ internal sealed class NativeWebFileChooser : IWebFileChooser
     }
 }
 
+internal sealed class FixtureWebFileChooser(string root) : IWebFileChooser
+{
+    public string? PickOpenFile(IWin32Window? owner, string filter) => null;
+    public string PickSaveFile(IWin32Window? owner, string suggestedName) =>
+        Path.Combine(root, $"qa-download-{Guid.NewGuid():N}.bin");
+}
+
 internal sealed class TabEntry
 {
     public string Id { get; init; } = "";
@@ -224,11 +231,20 @@ internal sealed class AccountWebSession
         };
         view.CoreWebView2.DownloadStarting += (_, e) =>
         {
-            var name = Path.GetFileName(e.ResultFilePath);
-            var dest = _files.PickSaveFile(_owner, name);
-            if (dest == null) { e.Cancel = true; return; }
-            e.ResultFilePath = dest;
-            e.Handled = false;
+            var deferral = e.GetDeferral();
+            view.BeginInvoke(() =>
+            {
+                try
+                {
+                    e.Handled = true;
+                    var name = Path.GetFileName(e.ResultFilePath);
+                    var dest = _files.PickSaveFile(_owner, name);
+                    if (dest == null) { e.Cancel = true; return; }
+                    e.ResultFilePath = dest;
+                }
+                catch (Exception) { e.Cancel = true; }
+                finally { deferral.Complete(); }
+            });
         };
     }
 

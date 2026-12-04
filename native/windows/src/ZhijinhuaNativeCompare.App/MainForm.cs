@@ -17,7 +17,7 @@ internal sealed class MainForm : Form
     private readonly IReadOnlyList<(string Id, string Label)> _themesOrdered;
     private readonly ImageList _avatarImages = new() { ImageSize = new Size(32, 32) };
     private readonly Dictionary<Guid, AccountWebSession> _sessions = new();
-    private readonly IWebFileChooser _fileChooser = new NativeWebFileChooser();
+    private readonly IWebFileChooser _fileChooser;
     private CoreWebView2Environment? _environment;
     private Guid? _selected;
     private bool _busy;
@@ -43,6 +43,7 @@ internal sealed class MainForm : Form
         _config = config;
         _store = store;
         _launch = launch;
+        _fileChooser = launch.Synthetic ? new FixtureWebFileChooser(paths.Root) : new NativeWebFileChooser();
         _platformsOrdered = UiCatalog.OrderedPlatforms(config);
         _themesOrdered = UiCatalog.OrderedThemes(config);
         if (launch.Synthetic)
@@ -513,6 +514,29 @@ internal sealed class MainForm : Form
             return true;
         }
         catch (OperationCanceledException) { return false; }
+    }
+
+    internal async Task<bool> VerifyAttachmentDownloadAsync()
+    {
+        if (!_launch.SelfTest || FixtureOrigin == null || _selected == null ||
+            _sessions[_selected.Value].ActiveView?.CoreWebView2 is not { } view) return false;
+        var before = Directory.GetFiles(_paths.Root, "qa-download-*.bin").ToHashSet();
+        view.Navigate(FixtureOrigin + "/fixture/download");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        try
+        {
+            while (!timeout.IsCancellationRequested)
+            {
+                foreach (var path in Directory.GetFiles(_paths.Root, "qa-download-*.bin").Where(p => !before.Contains(p)))
+                {
+                    try { if (File.ReadAllText(path) == "native-compare-download-fixture") return true; }
+                    catch (IOException) { /* download still owns the file */ }
+                }
+                await Task.Delay(100, timeout.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        return false;
     }
 
     internal async Task<bool> VerifyPopupPreservesOpenerAsync() {

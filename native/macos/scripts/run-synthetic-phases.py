@@ -35,11 +35,15 @@ class Fixture(BaseHTTPRequestHandler):
             body = json.dumps({'message': 'success', 'data': {'uid': 'synthetic', 'name': '合成昵称-coze', 'avatar_url': '/fixture/avatar.png'}}).encode()
         elif path == '/fixture/avatar.png':
             status, mime, body = 200, 'image/png', png
+        elif path == '/fixture/download':
+            status, mime, body = 200, 'application/octet-stream', b'native-compare-download-fixture'
         else:
             status, mime, body = 404, 'text/plain', b'not found'
         self.send_response(status)
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(body)))
+        if path == '/fixture/download':
+            self.send_header('Content-Disposition', 'attachment; filename="fixture.bin"')
         self.end_headers()
         self.wfile.write(body)
 

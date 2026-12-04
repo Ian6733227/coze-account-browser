@@ -85,6 +85,12 @@ internal sealed class SyntheticFixtureServer : IDisposable
             ctx.Response.ContentType = "image/png";
             ctx.Response.OutputStream.Write(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="));
         }
+        else if (path == "/fixture/download")
+        {
+            ctx.Response.ContentType = "application/octet-stream";
+            ctx.Response.AddHeader("Content-Disposition", "attachment; filename=fixture.bin");
+            ctx.Response.OutputStream.Write(Encoding.UTF8.GetBytes("native-compare-download-fixture"));
+        }
         else if (path.StartsWith("/fixture/home", StringComparison.Ordinal))
         {
             var htmlPath = Path.Combine(AppContext.BaseDirectory, "Resources", "fixtures", "platform-home.html");

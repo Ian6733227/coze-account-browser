@@ -32,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let store = try AccountStore(paths: paths, config: config)
             let synthetic = launch.synthetic || launch.selfTest
-            let runtime = AppRuntime(paths: paths, config: config, store: store, synthetic: synthetic)
+            let runtime = try AppRuntime(paths: paths, config: config, store: store, synthetic: synthetic, externalFixture: launch.selfTest ? launch.fixtureOrigin : nil)
             self.runtime = runtime
             shutdownNonce = UUID().uuidString
             let token = randomControlToken()
@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             if launch.selfTest {
                 let manifest = launch.qaManifestPath ?? paths.root.appendingPathComponent("self-test-results.json")
-                let runner = SelfTestRunner(runtime: runtime, paths: paths, manifestPath: manifest)
+                let runner = SelfTestRunner(runtime: runtime, paths: paths, manifestPath: manifest, restartProbe: launch.restartProbe)
                 selfTestRunner = runner
                 runner.run { [weak self] code in
                     self?.testExitCode = code

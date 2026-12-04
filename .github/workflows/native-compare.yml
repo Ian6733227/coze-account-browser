@@ -53,7 +53,7 @@ jobs:
           path: |
             native/ci-logs/**
             native/macos/dist/**/Contents/Info.plist
-            ${{ runner.temp }}/native-mac-smoke-*/self-test-results.json
+            ${{ runner.temp }}/native-mac-smoke-*/self-test-*.json
             ${{ runner.temp }}/native-mac-smoke-*/ownership-manifest.json
   windows-build-unit:
     runs-on: windows-latest

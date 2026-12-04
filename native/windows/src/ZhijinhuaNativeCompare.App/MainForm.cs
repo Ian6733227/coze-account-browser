@@ -144,7 +144,7 @@ internal sealed class MainForm : Form
         sidePanel.Controls.Add(_sidebar);
         sidePanel.Controls.Add(sideFooter);
         // Theme/refresh/show-hidden controls are reachable from More, including compact mode.
-        _split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth + 8 : 220 };
+        _split = new SplitContainer { Dock = DockStyle.Fill, Width = ClientSize.Width, Height = ClientSize.Height, SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth + 8 : 220 };
         _split.Panel1.Controls.Add(sidePanel);
         _split.Panel2.Controls.Add(_webHost);
         _split.Panel2.Controls.Add(_tabs);
@@ -241,6 +241,7 @@ internal sealed class MainForm : Form
         s = new AccountWebSession(account.Id, account.Platform ?? "coze", _environment!, _launch.Synthetic, FixtureOrigin, _fileChooser, this);
         s.AttachHost(_webHost);
         s.OnShortcut = HandleShortcut; s.RecognizesShortcut = RecognizesShortcut;
+        s.SetPreferredColorScheme(_config.Themes[_store.Ui.Theme].Scheme);
         _sessions[account.Id] = s;
         return s;
     }
@@ -562,7 +563,10 @@ internal sealed class MainForm : Form
     {
         var theme = _config.Themes.GetValueOrDefault(_store.Ui.Theme) ?? _config.Themes["classic"];
         BackColor = ColorFromHex(theme.Colors.GetValueOrDefault("surface", "#ffffff"));
+        ForeColor = ColorFromHex(theme.Colors.GetValueOrDefault("text", "#171717"));
+        _platformFilter.ForeColor = SystemColors.WindowText; _themeBox.ForeColor = SystemColors.WindowText; _refreshBox.ForeColor = SystemColors.WindowText;
         _sidebar.BackColor = ColorFromHex(theme.Colors.GetValueOrDefault("sidebar", "#f7f7f5"));
+        _sidebar.ForeColor = ColorFromHex(theme.Colors.GetValueOrDefault("text", "#171717"));
         foreach (var session in _sessions.Values) session.SetPreferredColorScheme(theme.Scheme);
     }
 

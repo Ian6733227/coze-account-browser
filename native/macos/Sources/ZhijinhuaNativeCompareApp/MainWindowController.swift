@@ -163,6 +163,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let themeId = runtime.store.ui.theme
         let theme = runtime.config.themes[themeId] ?? runtime.config.themes["classic"]!
         window?.appearance = theme.scheme == "dark" ? NSAppearance(named: .darkAqua) : NSAppearance(named: .aqua)
+        window?.contentView?.wantsLayer = true
+        scroll.wantsLayer = true
+        scroll.backgroundColor = NSColor.fromHex(theme.colors["sidebar"] ?? "#f7f7f5")
+        sidebar.backgroundColor = scroll.backgroundColor
         window?.contentView?.layer?.backgroundColor = NSColor.fromHex(theme.colors["surface"] ?? "#fff").cgColor
         scroll.layer?.backgroundColor = NSColor.fromHex(theme.colors["sidebar"] ?? "#f7f7f5").cgColor
         runtime.forEachSession { session in

@@ -8,9 +8,11 @@ import NativeCompareCore
     let runtime: AppRuntime
     let paths: DataPaths
     let manifestPath: URL
+    private let restartProbe: Bool
     private var results: [[String: Any]] = []
-    init(runtime: AppRuntime, paths: DataPaths, manifestPath: URL) {
+    init(runtime: AppRuntime, paths: DataPaths, manifestPath: URL, restartProbe: Bool) {
         self.runtime = runtime; self.paths = paths; self.manifestPath = manifestPath
+        self.restartProbe = restartProbe
     }
     func run(completion: @escaping (Int32) -> Void) {
         Task { @MainActor in
@@ -19,7 +21,7 @@ import NativeCompareCore
             do {
                 let payload: [String: Any] = ["ownedPaths": [paths.root.path, paths.controlDirectory.path],
                   "datastoreIds": runtime.store.accounts.map { $0.id.uuidString.lowercased() }, "results": results,
-                  "scope": "synthetic in-process checks; full cold-restart/updater/GUI acceptance still required"]
+                  "scope": "synthetic runtime checks; interactive UI and updater acceptance are separate"]
                 try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]).write(to: manifestPath)
             } catch { completion(1); return }
             completion(results.contains { ($0["ok"] as? Bool) != true } ? 1 : 0)
@@ -86,6 +88,37 @@ import NativeCompareCore
         record("cli_modal_block", (blocked["error"] as? [String: Any])?["code"] as? String == "UI_BUSY" && busyStatus["ok"] as? Bool == true, "mutation refused, read allowed")
         let help = AppResourceLocator.helpIndexURL()
         record("packaged_help", help.map { FileManager.default.fileExists(atPath: $0.path) } ?? false, "actual asset exists")
-        // Updater is not called here: a distinct outside-helper fixture owns that acceptance.
+        if runtime.fixtureOrigin != nil && LaunchConfiguration.shared.fixtureOrigin != nil {
+            try await exercisePersistence(accounts)
+        }
+    }
+
+    private func exercisePersistence(_ accounts: [AccountRecord]) async throws {
+        let file = paths.root.appendingPathComponent("qa-persistence.json")
+        if restartProbe {
+            let markers = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+            guard markers.count == accounts.count else { throw NSError(domain: "Harness", code: 4) }
+            for account in accounts {
+                let id = account.id.uuidString.lowercased()
+                guard let marker = markers[id], let session = runtime.sessionById(account.id) else {
+                    throw NSError(domain: "Harness", code: 5)
+                }
+                let storage = try await js(session, "localStorage.getItem('cold-restart-proof')") as? String
+                let cookie = try await js(session, "document.cookie") as? String ?? ""
+                record("cold_restart_\(runtime.store.accountNumber(for: account.id)!)",
+                       storage == marker && cookie.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.contains("cold_restart=\(marker)"),
+                       "persistent cookie and storage written by previous process only")
+            }
+        } else {
+            var markers: [String: String] = [:]
+            for account in accounts {
+                let value = UUID().uuidString.lowercased()
+                let session = runtime.sessionById(account.id)!
+                _ = try await js(session, "localStorage.setItem('cold-restart-proof','\(value)');document.cookie='cold_restart=\(value);path=/;max-age=86400;SameSite=Lax';true")
+                markers[account.id.uuidString.lowercased()] = value
+            }
+            try AtomicFileWriter.write(JSONEncoder().encode(markers), to: file)
+            record("cold_restart_seeded", markers.count == accounts.count, "seeded unique persistent values")
+        }
     }
 }

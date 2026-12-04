@@ -11,33 +11,43 @@ final class AppRuntime: BrowserControlState {
     var isBusy = false
 
     let synthetic: Bool
-    let fixtureServer: SyntheticFixtureServer?
+    private let fixtureServer: SyntheticFixtureServer?
+    let fixtureOrigin: URL?
     private var sessions: [UUID: AccountSession] = [:]
     private var refreshTimer: Timer?
     private var refreshCoalesceWorkItem: DispatchWorkItem?
     private var refreshInFlight = false
     weak var windowController: MainWindowController?
 
-    init(paths: DataPaths, config: SharedConfig, store: AccountStore, synthetic: Bool) {
+    init(paths: DataPaths, config: SharedConfig, store: AccountStore, synthetic: Bool, externalFixture: URL? = nil) throws {
         self.paths = paths
         self.config = config
         self.store = store
         self.synthetic = synthetic
-        if synthetic {
+        if synthetic, let externalFixture {
+            guard externalFixture.scheme == "http", externalFixture.host == "127.0.0.1",
+                  let port = externalFixture.port, (1024...65535).contains(port),
+                  externalFixture.query == nil, externalFixture.fragment == nil,
+                  externalFixture.user == nil, externalFixture.password == nil,
+                  ["", "/"].contains(externalFixture.path) else {
+                throw URLError(.badURL)
+            }
+            fixtureServer = nil
+            fixtureOrigin = externalFixture
+        } else if synthetic {
             let server = SyntheticFixtureServer()
-            try? server.start()
+            try server.start()
             fixtureServer = server
+            fixtureOrigin = server.baseURL
         } else {
             fixtureServer = nil
+            fixtureOrigin = nil
         }
         bootstrapAllAccounts()
         scheduleRefreshTimer()
     }
 
     func bootstrapAllAccounts() {
-        if let saved = store.ui.webResume.first(where: { _ in true }) {
-            _ = saved
-        }
         let startup = store.startupSelection()
         selectedAccountId = startup?.accountId ?? store.orderedAccounts().first(where: { !$0.archived })?.id
         for account in store.orderedAccounts() where !account.archived {
@@ -60,8 +70,11 @@ final class AppRuntime: BrowserControlState {
     }
 
     func navigationHome(platform: String, accountId: UUID) -> URL {
-        if synthetic, let fixtureServer {
-            return fixtureServer.homeURL(platform: platform, accountId: accountId)
+        if let fixtureOrigin {
+            var url = URLComponents(url: fixtureOrigin.appendingPathComponent("fixture/home"), resolvingAgainstBaseURL: false)!
+            url.queryItems = [URLQueryItem(name: "platform", value: platform),
+                              URLQueryItem(name: "account", value: accountId.uuidString.lowercased())]
+            return url.url!
         }
         let home = config.platforms[platform]?.home ?? config.platforms["coze"]!.home
         return URL(string: home)!
@@ -74,7 +87,7 @@ final class AppRuntime: BrowserControlState {
             platform: account.platform ?? "coze",
             paths: paths,
             config: config,
-            syntheticBase: fixtureServer?.baseURL
+            syntheticBase: fixtureOrigin
         )
         session.onChange = { [weak self] in
             self?.windowController?.reloadChrome()
@@ -87,7 +100,7 @@ final class AppRuntime: BrowserControlState {
     }
 
     func accountHomes() -> [String: String] {
-        if synthetic { return config.platforms.mapValues { _ in fixtureServer!.baseURL.absoluteString } }
+        if let fixtureOrigin { return config.platforms.mapValues { _ in fixtureOrigin.absoluteString } }
         return config.platforms.mapValues(\.home)
     }
 

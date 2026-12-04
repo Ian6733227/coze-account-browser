@@ -47,6 +47,7 @@ internal sealed class AccountWebSession
     private readonly List<TabEntry> _tabs = new();
     private string? _activeTabId;
     private bool _isSelectedAccount;
+    private string _colorScheme = "light";
     private Control? _host;
     public AccountQaMetrics Qa { get; } = new();
     public Action<Keys>? OnShortcut { get; set; }
@@ -145,6 +146,7 @@ internal sealed class AccountWebSession
             var options = _environment.CreateCoreWebView2ControllerOptions();
             options.ProfileName = _accountId.ToString("D").ToLowerInvariant();
             await view.EnsureCoreWebView2Async(_environment, options);
+            view.CoreWebView2.Profile.PreferredColorScheme = _colorScheme == "dark" ? CoreWebView2PreferredColorScheme.Dark : CoreWebView2PreferredColorScheme.Light;
             var entry = new TabEntry { Id = tabId ?? Guid.NewGuid().ToString(), View = view, Primary = primary };
             Wire(view, entry);
             _tabs.Add(entry); _activeTabId = entry.Id;
@@ -235,6 +237,7 @@ internal sealed class AccountWebSession
 
     public void SetPreferredColorScheme(string scheme)
     {
+        _colorScheme = scheme;
         foreach (var tab in _tabs)
         {
             if (tab.View.CoreWebView2?.Profile == null) continue;

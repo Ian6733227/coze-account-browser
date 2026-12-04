@@ -10,13 +10,4 @@ APP="$ROOT/dist/$RUN_ID/智进化 AI 聚合工作台 · 原生对照版.app"
 EXE="$APP/Contents/MacOS/ZhijinhuaNativeCompare"
 test -x "$EXE"
 test -f "$QA_ROOT/ownership-manifest.json"
-set +e
-"$EXE" --data-root "$QA_ROOT" --synthetic --self-test --qa-manifest "$MANIFEST" &
-APP_PID=$!
-printf '%s\n' "$APP_PID" > "$QA_ROOT/app.pid"
-wait "$APP_PID"
-CODE=$?
-set -e
-test -f "$MANIFEST" || { echo "self-test manifest missing at $MANIFEST"; exit 1; }
-echo "Integration harness done exit=$CODE results=$MANIFEST"
-exit "$CODE"
+python3 "$ROOT/scripts/run-synthetic-phases.py" "$EXE" "$QA_ROOT" "$ROOT/Sources/ZhijinhuaNativeCompareApp/Resources/fixtures/platform-home.html"

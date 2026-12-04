@@ -14,6 +14,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var sidebarWidthConstraint: NSLayoutConstraint!
     private var helpController: HelpWindowController?
     private var renderingSelection = false
+    private var updateCheckInFlight = false
 
     init(runtime: AppRuntime) {
         self.runtime = runtime
@@ -31,6 +32,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         reloadChrome()
         layoutWebArea()
         installApplicationMenu()
+        scheduleAutomaticUpdateCheck()
     }
 
     @available(*, unavailable)
@@ -273,7 +275,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         menu.addItem(.separator())
         let unified = menu.addItem(withTitle: "统一登录（敬请期待）", action: nil, keyEquivalent: "")
         unified.isEnabled = false
-        menu.addItem(withTitle: "检查更新", action: #selector(checkUpdate), keyEquivalent: "")
+        let updateItem = menu.addItem(withTitle: "软件更新…", action: nil, keyEquivalent: "")
+        updateItem.submenu = buildUpdateMenu()
         let themes = NSMenu(title: "主题")
         for (id, theme) in runtime.config.themes.sorted(by: { $0.key < $1.key }) {
             let item = themes.addItem(withTitle: theme.label, action: #selector(themeMenuChanged(_:)), keyEquivalent: "")
@@ -316,12 +319,106 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let url = URL(string: "https://www.zhijinhua.cn/") { NSWorkspace.shared.open(url) }
     }
 
-    @objc private func checkUpdate() {
-        if UpdateVerifier.checkFeedPublished(config: UpdateVerifier.loadUpdateConfig()) {
-            showError(NSError(domain: "NativeCompare", code: 0, userInfo: [NSLocalizedDescriptionKey: "原生通道已配置；安装需正常退出后由 helper 执行。"]))
-        } else {
-            showError(NSError(domain: "NativeCompare", code: 0, userInfo: [NSLocalizedDescriptionKey: "原生对照版更新尚未发布。"]))
+    private func buildUpdateMenu() -> NSMenu {
+        let prefs = NativeUpdateClient.loadPreferences(paths: runtime.paths)
+        let menu = NSMenu()
+        menu.addItem(withTitle: "当前版本 \(runtime.config.identity.version)", action: nil, keyEquivalent: "").isEnabled = false
+        let check = menu.addItem(
+            withTitle: updateCheckInFlight ? "正在检查更新…" : "检查更新",
+            action: #selector(runManualUpdateCheck),
+            keyEquivalent: ""
+        )
+        check.target = self
+        check.isEnabled = !updateCheckInFlight && !runtime.isBusy
+        menu.addItem(.separator())
+        let automatic = menu.addItem(withTitle: "启动时自动检查更新", action: #selector(toggleAutomaticUpdate(_:)), keyEquivalent: "")
+        automatic.target = self
+        automatic.state = prefs.automatic ? .on : .off
+        let sources = NSMenu(title: "更新来源")
+        for (id, label) in [("auto", "自动选择（官网优先）"), ("server", "官网"), ("github", "GitHub")] {
+            let item = sources.addItem(withTitle: label, action: #selector(updateSourceChanged(_:)), keyEquivalent: "")
+            item.representedObject = id
+            item.target = self
+            item.state = prefs.source.rawValue == id ? .on : .off
         }
+        let sourceItem = menu.addItem(withTitle: "更新来源", action: nil, keyEquivalent: "")
+        sourceItem.submenu = sources
+        return menu
+    }
+
+    @objc private func runManualUpdateCheck() {
+        Task { @MainActor in
+            await performUpdateCheck(userInitiated: true)
+        }
+    }
+
+    @objc private func toggleAutomaticUpdate(_ sender: NSMenuItem) {
+        var prefs = NativeUpdateClient.loadPreferences(paths: runtime.paths)
+        let next = sender.state == .off
+        sender.state = next ? .on : .off
+        prefs.automatic = next
+        do { try NativeUpdateClient.savePreferences(prefs, paths: runtime.paths) }
+        catch {
+            sender.state = next ? .off : .on
+            showError(error)
+        }
+    }
+
+    @objc private func updateSourceChanged(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let source = UpdateCheckSource(rawValue: raw) else { return }
+        var prefs = NativeUpdateClient.loadPreferences(paths: runtime.paths)
+        prefs.source = source
+        do { try NativeUpdateClient.savePreferences(prefs, paths: runtime.paths) }
+        catch { showError(error) }
+    }
+
+    private func scheduleAutomaticUpdateCheck() {
+        guard !runtime.synthetic else { return }
+        let prefs = NativeUpdateClient.loadPreferences(paths: runtime.paths)
+        guard prefs.automatic else { return }
+        Task { @MainActor in
+            await performUpdateCheck(userInitiated: false)
+        }
+    }
+
+    @MainActor
+    private func performUpdateCheck(userInitiated: Bool) async {
+        guard !updateCheckInFlight, !runtime.isBusy else { return }
+        updateCheckInFlight = true
+        defer { updateCheckInFlight = false }
+        let prefs = NativeUpdateClient.loadPreferences(paths: runtime.paths)
+        let outcome = await NativeUpdateClient.check(identity: runtime.config.identity, preferences: prefs)
+        guard !runtime.isBusy else { return }
+        switch outcome.phase {
+        case .channelUnpublished:
+            if userInitiated {
+                presentInfo(
+                    message: "原生对照版更新尚未发布。",
+                    detail: "发布方启用原生通道前，客户端不会访问更新服务器。"
+                )
+            }
+        case .current:
+            if userInitiated {
+                presentInfo(message: "已是最新版本", detail: "当前版本 \(runtime.config.identity.version)。")
+            }
+        case .available(let version, let source):
+            let channel = source == .github ? "GitHub" : (source == .server ? "官网" : "自动")
+            presentInfo(message: "发现版本 \(version)", detail: "来源为\(channel)。可按发布说明手动安装。")
+        case .error(let message):
+            if userInitiated { presentInfo(message: "暂时无法检查更新", detail: message) }
+        }
+    }
+
+    private func presentInfo(message: String, detail: String) {
+        guard let window, !runtime.isBusy else { return }
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "好")
+        setBusy(true)
+        alert.beginSheetModal(for: window) { [weak self] _ in self?.setBusy(false) }
     }
 
     @objc private func tabChanged() {

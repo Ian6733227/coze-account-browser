@@ -35,6 +35,7 @@ internal sealed class MainForm : Form
     private System.Windows.Forms.Timer? _refreshTimer;
     private System.Windows.Forms.Timer? _profileTimer;
     private string _shutdownNonce = Guid.NewGuid().ToString();
+    private bool _updateCheckInFlight;
     private const int SidebarCompactWidth = 49;
 
     public MainForm(DataPaths paths, SharedConfig config, AccountStore store, string token, LaunchOptions launch)
@@ -99,7 +100,9 @@ internal sealed class MainForm : Form
             _allowClose = true;
             Environment.ExitCode = code;
             Close();
+            return;
         }
+        _ = ScheduleAutomaticUpdateCheckAsync(userInitiated: false);
     }
 
     private void BuildLayout()
@@ -889,7 +892,7 @@ internal sealed class MainForm : Form
             tools.DropDownItems.Add(tool.Item1, null, (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(tool.Item2) { UseShellExecute = true }));
         }
         menu.Items.Add(tools);
-        menu.Items.Add("检查更新", null, (_, _) => MessageBox.Show(UpdateVerifier.FeedPublished() ? "原生通道已配置。" : "原生对照版更新尚未发布。"));
+        menu.Items.Add(BuildUpdateMenu());
         menu.Items.Add(new ToolStripMenuItem("久耐统一登录（预留）") { Enabled = false });
         menu.Show(anchor, new Point(0, anchor.Height));
     }
@@ -941,6 +944,78 @@ internal sealed class MainForm : Form
         Show();
         WindowState = FormWindowState.Normal;
         Activate();
+    }
+
+    private ToolStripMenuItem BuildUpdateMenu()
+    {
+        var prefs = NativeUpdateClient.LoadPreferences(_paths);
+        var menu = new ToolStripMenuItem("软件更新");
+        menu.DropDownItems.Add($"当前版本 {_config.Identity.Version}").Enabled = false;
+        menu.DropDownItems.Add(_updateCheckInFlight ? "正在检查更新…" : "检查更新", null, async (_, _) =>
+        {
+            await ScheduleAutomaticUpdateCheckAsync(userInitiated: true);
+        }).Enabled = !_updateCheckInFlight;
+        menu.DropDownItems.Add(new ToolStripSeparator());
+        var automatic = new ToolStripMenuItem("启动时自动检查更新") { Checked = prefs.Automatic };
+        automatic.Click += (_, _) =>
+        {
+            try
+            {
+                prefs.Automatic = !prefs.Automatic;
+                NativeUpdateClient.SavePreferences(_paths, prefs);
+                automatic.Checked = prefs.Automatic;
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "设置保存失败", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        };
+        menu.DropDownItems.Add(automatic);
+        var source = new ToolStripMenuItem("更新来源");
+        foreach (var (id, label) in new[] { ("auto", "自动选择（官网优先）"), ("server", "官网"), ("github", "GitHub") })
+        {
+            var item = new ToolStripMenuItem(label) { Checked = prefs.Source == id };
+            item.Click += (_, _) =>
+            {
+                try
+                {
+                    prefs.Source = id;
+                    NativeUpdateClient.SavePreferences(_paths, prefs);
+                    foreach (ToolStripMenuItem sibling in source.DropDownItems)
+                        sibling.Checked = sibling == item;
+                }
+                catch (Exception ex) { MessageBox.Show(this, ex.Message, "设置保存失败", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            };
+            source.DropDownItems.Add(item);
+        }
+        menu.DropDownItems.Add(source);
+        return menu;
+    }
+
+    private async Task ScheduleAutomaticUpdateCheckAsync(bool userInitiated)
+    {
+        if (_updateCheckInFlight || _busy) return;
+        var prefs = NativeUpdateClient.LoadPreferences(_paths);
+        if (!userInitiated && !prefs.Automatic) return;
+        _updateCheckInFlight = true;
+        try
+        {
+            var outcome = await Task.Run(() => NativeUpdateClient.Check(_config.Identity, prefs));
+            if (!IsDisposed && !_busy) ShowUpdateOutcome(outcome, userInitiated);
+        }
+        finally { _updateCheckInFlight = false; }
+    }
+
+    private void ShowUpdateOutcome(UpdateCheckOutcome outcome, bool userInitiated)
+    {
+        (string Title, string Text) info = outcome.Phase switch
+        {
+            "channelUnpublished" => ("检查更新", "原生对照版更新尚未发布。"),
+            "current" => ("已是最新版本", $"当前版本 {_config.Identity.Version}。"),
+            "available" => ("发现新版", $"版本 {outcome.Version}。可按发布说明手动安装。"),
+            _ => ("暂时无法检查更新", outcome.Message ?? "请稍后重试。")
+        };
+        if (!userInitiated && outcome.Phase != "available") return;
+        SetBusy(true);
+        try { MessageBox.Show(this, info.Text, info.Title, MessageBoxButtons.OK, MessageBoxIcon.Information); }
+        finally { SetBusy(false); }
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)

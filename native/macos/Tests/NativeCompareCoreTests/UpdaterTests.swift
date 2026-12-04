@@ -2,6 +2,27 @@ import XCTest
 import CryptoKit
 @testable import NativeCompareCore
 
+private struct FixtureTransport: UpdateManifestTransport {
+    let map: [URL: Data]
+    func fetch(from url: URL) throws -> Data {
+        guard let data = map[url] else { throw UpdateError.downloadRejected("fixture miss") }
+        return data
+    }
+}
+
+private func ephemeralKeypair() throws -> (Curve25519.Signing.PrivateKey, Data) {
+    let key = Curve25519.Signing.PrivateKey()
+    let der = Data([0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00]) + key.publicKey.rawRepresentation
+    return (key, der)
+}
+
+private func sign(manifest: UpdateManifest, key: Curve25519.Signing.PrivateKey) throws -> Data {
+    let payload = try JSONEncoder().encode(manifest)
+    let signature = try key.signature(for: payload)
+    let envelope = SignedUpdateEnvelope(payload: payload.base64EncodedString(), signature: signature.base64EncodedString())
+    return try JSONEncoder().encode(envelope)
+}
+
 final class UpdaterTests: XCTestCase {
     func testSemVerAndSHA256Validation() throws {
         let manifest = UpdateManifest(
@@ -78,6 +99,117 @@ final class UpdaterTests: XCTestCase {
         let contract = try XCTUnwrap(UpdateQADownloadContract(markerURL: marker))
         XCTAssertTrue(contract.allows("http://127.0.0.1:49201/blob.zip"))
         XCTAssertFalse(contract.allows("http://127.0.0.2:49201/blob.zip"))
+    }
+
+    func testUnpublishedChannelSkipsNetwork() async {
+        let identity = try! AppIdentity.load()
+        XCTAssertFalse(UpdateVerifier.checkFeedPublished(config: UpdateVerifier.loadUpdateConfig()))
+        let outcome = await NativeUpdateClient.check(identity: identity, preferences: UpdatePreferences())
+        XCTAssertEqual(outcome.phase, .channelUnpublished)
+    }
+
+    func testManifestCheckAvailableAndCurrent() async throws {
+        let identity = try AppIdentity.load()
+        let (priv, pubDer) = try ephemeralKeypair()
+        let newer = UpdateManifest(
+            schema: 1, appId: identity.appId, platform: "darwin", arch: "arm64",
+            version: "9.9.9", size: 1, sha256: String(repeating: "c", count: 64),
+            urls: ["https://soft.jiunai.tech/download/zhijinhua-native-compare-1"]
+        )
+        let same = UpdateManifest(
+            schema: 1, appId: identity.appId, platform: "darwin", arch: "arm64",
+            version: identity.version, size: 1, sha256: String(repeating: "d", count: 64),
+            urls: ["https://soft.jiunai.tech/download/zhijinhua-native-compare-2"]
+        )
+        let feedURL = try NativeUpdateClient.feedConfig(platform: "darwin", arch: "arm64").serverFeed
+        let githubURL = try XCTUnwrap(URL(string: "https://github.com/Ian6733227/coze-account-browser/releases/latest/download/update-native-macos-arm64.json"))
+        let transport = FixtureTransport([
+            feedURL: try sign(manifest: newer, key: priv),
+        ])
+        // Override published gate by using injected transport (tests only).
+        let available = await NativeUpdateClient.check(
+            identity: identity,
+            preferences: UpdatePreferences(source: .server),
+            transport: transport,
+            trustAnchor: .qaEphemeral(publicKeyDER: pubDer)
+        )
+        if case .available(let version, _) = available.phase {
+            XCTAssertEqual(version, "9.9.9")
+        } else {
+            XCTFail("expected available got \(available.phase)")
+        }
+        let fallback = await NativeUpdateClient.check(
+            identity: identity,
+            preferences: UpdatePreferences(source: .auto),
+            transport: FixtureTransport([githubURL: try sign(manifest: newer, key: priv)]),
+            trustAnchor: .qaEphemeral(publicKeyDER: pubDer)
+        )
+        XCTAssertEqual(fallback.phase, .available(version: "9.9.9", resolvedSource: .github))
+        let transport2 = FixtureTransport([feedURL: try sign(manifest: same, key: priv)])
+        let current = await NativeUpdateClient.check(
+            identity: identity,
+            preferences: UpdatePreferences(source: .server),
+            transport: transport2,
+            trustAnchor: .qaEphemeral(publicKeyDER: pubDer)
+        )
+        XCTAssertEqual(current.phase, .current)
+    }
+
+    func testInvalidSignatureOriginOversizedDowngrade() async throws {
+        let identity = try AppIdentity.load()
+        let (priv, pubDer) = try ephemeralKeypair()
+        let feedURL = try NativeUpdateClient.feedConfig(platform: "darwin", arch: "arm64").serverFeed
+        let badOrigin = UpdateManifest(
+            schema: 1, appId: identity.appId, platform: "darwin", arch: "arm64",
+            version: "9.9.9", size: 1, sha256: String(repeating: "e", count: 64),
+            urls: ["https://evil.example/x"]
+        )
+        let downgrade = UpdateManifest(
+            schema: 1, appId: identity.appId, platform: "darwin", arch: "arm64",
+            version: "0.0.1", size: 1, sha256: String(repeating: "f", count: 64),
+            urls: ["https://soft.jiunai.tech/download/zhijinhua-native-compare-3"]
+        )
+        XCTAssertThrowsError(try UpdateVerifier.validateManifest(
+            badOrigin, expectedAppId: identity.appId, platform: "darwin", arch: "arm64", trustAnchor: .production
+        ))
+        let originOutcome = await NativeUpdateClient.check(
+            identity: identity,
+            preferences: UpdatePreferences(source: .server),
+            transport: FixtureTransport([feedURL: try sign(manifest: badOrigin, key: priv)]),
+            trustAnchor: .qaEphemeral(publicKeyDER: pubDer)
+        )
+        if case .error = originOutcome.phase {} else { XCTFail("signed manifest with disallowed package origin") }
+        let downOutcome = await NativeUpdateClient.check(
+            identity: identity,
+            preferences: UpdatePreferences(source: .server),
+            transport: FixtureTransport([feedURL: try sign(manifest: downgrade, key: priv)]),
+            trustAnchor: .qaEphemeral(publicKeyDER: pubDer)
+        )
+        XCTAssertEqual(downOutcome.phase, .current)
+        let oversized = Data(repeating: 0x7b, count: NativeUpdateClient.maxManifestBytes + 1)
+        let bigOutcome = await NativeUpdateClient.check(
+            identity: identity,
+            preferences: UpdatePreferences(source: .server),
+            transport: FixtureTransport([feedURL: oversized]),
+            trustAnchor: .qaEphemeral(publicKeyDER: pubDer)
+        )
+        if case .error = bigOutcome.phase {} else { XCTFail("oversized") }
+        let (_, wrongDer) = try ephemeralKeypair()
+        let signed = try sign(
+            manifest: UpdateManifest(
+                schema: 1, appId: identity.appId, platform: "darwin", arch: "arm64",
+                version: "9.9.9", size: 1, sha256: String(repeating: "a", count: 64),
+                urls: ["https://soft.jiunai.tech/download/zhijinhua-native-compare-4"]
+            ),
+            key: priv
+        )
+        let sigOutcome = await NativeUpdateClient.check(
+            identity: identity,
+            preferences: UpdatePreferences(source: .server),
+            transport: FixtureTransport([feedURL: signed]),
+            trustAnchor: .qaEphemeral(publicKeyDER: wrongDer)
+        )
+        if case .error = sigOutcome.phase {} else { XCTFail("signature") }
     }
 
     func testArchiveWithoutAppRejected() throws {

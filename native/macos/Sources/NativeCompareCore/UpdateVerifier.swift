@@ -140,6 +140,10 @@ public enum UpdateVerifier {
         return parts.allSatisfy { part in !part.isEmpty && part.utf8.allSatisfy { (48...57).contains($0) } }
     }
 
+    public static func validateNumericSemVer(_ value: String) -> Bool {
+        isNumericSemVer(value)
+    }
+
     public static func checkFeedPublished(config: [String: Any]) -> Bool {
         config["defaultChannelPublished"] as? Bool ?? false
     }

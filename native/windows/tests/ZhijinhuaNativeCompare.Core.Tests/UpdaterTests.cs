@@ -6,6 +6,25 @@ using Xunit;
 
 namespace Zhijinhua.NativeCompare.Core.Tests;
 
+file sealed class FixtureTransport(Dictionary<Uri, byte[]> map) : IUpdateManifestTransport
+{
+    public byte[] Fetch(Uri url)
+    {
+        foreach (var pair in map)
+        {
+            if (Uri.Compare(pair.Key, url, UriComponents.AbsoluteUri, UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) == 0)
+                return pair.Value;
+        }
+        throw new InvalidOperationException("fixture miss");
+    }
+}
+
+file static class EnvelopeCodec
+{
+    public static byte[] Serialize(SignedUpdateEnvelope envelope) =>
+        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(envelope, UpdateJson.Manifest);
+}
+
 public class UpdaterTests
 {
     [Fact]
@@ -90,6 +109,88 @@ public class UpdaterTests
             Assert.Equal(32, Convert.FromBase64String(fp1).Length);
             Assert.NotEqual(fp0, fp1);
         } finally { Directory.Delete(owned, true); }
+    }
+
+    [Fact]
+    public void Unpublished_channel_skips_network()
+    {
+        Assert.False(UpdateVerifier.FeedPublished());
+        var identity = SharedConfig.Load().Identity;
+        var outcome = NativeUpdateClient.Check(identity, new UpdatePreferences());
+        Assert.Equal("channelUnpublished", outcome.Phase);
+    }
+
+    [Fact]
+    public void Manifest_check_available_current_and_guards()
+    {
+        var identity = SharedConfig.Load().Identity;
+        var (pub, priv) = UpdateSyntheticQa.GenerateEphemeralKeyPair();
+        var feed = NativeUpdateClient.LoadFeed("win32", "x64");
+        var newer = new UpdateManifest
+        {
+            Schema = 1, AppId = identity.AppId, Platform = "win32", Arch = "x64",
+            Version = "9.9.9", Size = 1, Sha256 = new string('c', 64),
+            Urls = new List<string> { "https://soft.jiunai.tech/download/zhijinhua-native-compare-1" }
+        };
+        var same = new UpdateManifest
+        {
+            Schema = 1, AppId = identity.AppId, Platform = "win32", Arch = "x64",
+            Version = identity.Version, Size = 1, Sha256 = new string('d', 64),
+            Urls = new List<string> { "https://soft.jiunai.tech/download/zhijinhua-native-compare-2" }
+        };
+        var transport = new FixtureTransport(new Dictionary<Uri, byte[]>
+        {
+            [feed.ServerFeed] = EnvelopeCodec.Serialize(UpdateSyntheticQa.SignManifest(newer, priv))
+        });
+        var available = NativeUpdateClient.Check(identity, new UpdatePreferences { Source = "server" }, testTransport: transport, qaPublicKeyPem: pub);
+        Assert.Equal("available", available.Phase);
+        Assert.Equal("9.9.9", available.Version);
+        var github = new Uri("https://github.com/Ian6733227/coze-account-browser/releases/latest/download/update-native-windows-x64.json");
+        var fallback = NativeUpdateClient.Check(identity, new UpdatePreferences(),
+            testTransport: new FixtureTransport(new() { [github] = EnvelopeCodec.Serialize(UpdateSyntheticQa.SignManifest(newer, priv)) }),
+            qaPublicKeyPem: pub);
+        Assert.Equal("available", fallback.Phase);
+        Assert.Equal("github", fallback.ResolvedSource);
+        transport = new FixtureTransport(new Dictionary<Uri, byte[]>
+        {
+            [feed.ServerFeed] = EnvelopeCodec.Serialize(UpdateSyntheticQa.SignManifest(same, priv))
+        });
+        var current = NativeUpdateClient.Check(identity, new UpdatePreferences { Source = "server" }, testTransport: transport, qaPublicKeyPem: pub);
+        Assert.Equal("current", current.Phase);
+        var badOrigin = new UpdateManifest
+        {
+            Schema = 1, AppId = identity.AppId, Platform = "win32", Arch = "x64",
+            Version = "9.9.9", Size = 1, Sha256 = new string('e', 64),
+            Urls = new List<string> { "https://evil.example/x" }
+        };
+        Assert.Throws<InvalidOperationException>(() =>
+            UpdateVerifier.ValidateManifest(badOrigin, identity.AppId, "win32", "x64", productionUrls: true));
+        var invalidOrigin = NativeUpdateClient.Check(identity, new UpdatePreferences { Source = "server" },
+            testTransport: new FixtureTransport(new() { [feed.ServerFeed] = EnvelopeCodec.Serialize(UpdateSyntheticQa.SignManifest(badOrigin, priv)) }),
+            qaPublicKeyPem: pub);
+        Assert.Equal("error", invalidOrigin.Phase);
+        var downgrade = new UpdateManifest
+        {
+            Schema = 1, AppId = identity.AppId, Platform = "win32", Arch = "x64",
+            Version = "0.0.1", Size = 1, Sha256 = new string('f', 64),
+            Urls = new List<string> { "https://soft.jiunai.tech/download/zhijinhua-native-compare-3" }
+        };
+        transport = new FixtureTransport(new Dictionary<Uri, byte[]>
+        {
+            [feed.ServerFeed] = EnvelopeCodec.Serialize(UpdateSyntheticQa.SignManifest(downgrade, priv))
+        });
+        Assert.Equal("current", NativeUpdateClient.Check(identity, new UpdatePreferences { Source = "server" }, testTransport: transport, qaPublicKeyPem: pub).Phase);
+        transport = new FixtureTransport(new Dictionary<Uri, byte[]>
+        {
+            [feed.ServerFeed] = new byte[NativeUpdateClient.MaxManifestBytes + 1]
+        });
+        Assert.Equal("error", NativeUpdateClient.Check(identity, new UpdatePreferences { Source = "server" }, testTransport: transport, qaPublicKeyPem: pub).Phase);
+        var (pub2, _) = UpdateSyntheticQa.GenerateEphemeralKeyPair();
+        transport = new FixtureTransport(new Dictionary<Uri, byte[]>
+        {
+            [feed.ServerFeed] = EnvelopeCodec.Serialize(UpdateSyntheticQa.SignManifest(newer, priv))
+        });
+        Assert.Equal("error", NativeUpdateClient.Check(identity, new UpdatePreferences { Source = "server" }, testTransport: transport, qaPublicKeyPem: pub2).Phase);
     }
 
     [Fact]

@@ -99,6 +99,7 @@ import NativeCompareCore
         }
         if restartProbe {
             try await exerciseBackground(accounts)
+            try await exerciseNativeChrome()
             try await exercisePopup(accounts[0])
             try await exercisePauseAndClear(accounts[0], unaffected: accounts[1])
             try await exerciseRefreshAll(accounts)
@@ -164,6 +165,41 @@ import NativeCompareCore
         }
         record("background_pages_keep_working", progressed == targets.count && previousSelection == runtime.selectedAccountId,
                "\(progressed)/\(targets.count) background accounts received stream data and ran timers")
+    }
+
+    private func exerciseNativeChrome() async throws {
+        guard let controller = runtime.windowController, let window = controller.window else {
+            record("native_window", false, "app window unavailable")
+            return
+        }
+        let original = runtime.store.ui.theme
+        guard let dark = runtime.config.themes.first(where: { $0.value.scheme == "dark" })?.key else {
+            record("native_dark_theme", false, "dark theme missing")
+            return
+        }
+        try controller.chooseTheme(dark)
+        let saved = try AccountStore(paths: paths, config: runtime.config).ui.theme
+        record("native_dark_theme", window.appearance?.name == .darkAqua && saved == dark, "theme applied to the native window and persisted")
+        try controller.chooseTheme(original)
+
+        window.performClose(nil)
+        for _ in 0..<20 where !window.isMiniaturized { try await Task.sleep(nanoseconds: 100_000_000) }
+        let minimized = window.isMiniaturized
+        controller.restoreAndFocus()
+        for _ in 0..<20 where window.isMiniaturized { try await Task.sleep(nanoseconds: 100_000_000) }
+        record("native_window_close_and_restore", minimized && !window.isMiniaturized && window.isVisible, "window closed into Dock and restored")
+
+        let help = HelpWindowController()
+        help.showWindow(nil)
+        defer { help.close(); controller.restoreAndFocus() }
+        for _ in 0..<50 {
+            if await help.hasLoadedTutorialHelp() {
+                record("native_offline_help", true, "loaded the packaged file and tutorial control")
+                return
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        record("native_offline_help", false, "help page did not load")
     }
 
     private func verifyProfileNames(_ accounts: [AccountRecord]) async throws {

@@ -90,9 +90,16 @@ enum QAUpdateProcess {
                 } else {
                     let receipt = root.appendingPathComponent("download-proof.json")
                     let proof = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: receipt))
-                    guard proof["wrongBytesRejected"] == "true", let path = proof["staged"],
-                          path.hasPrefix(root.appendingPathComponent("DownloadData").path + "/") else { return 1 }
-                    incoming = URL(fileURLWithPath: path, isDirectory: true)
+                    guard proof["wrongBytesRejected"] == "true", let path = proof["staged"] else {
+                        throw UpdateError.manifestRejected("下载测试收据无效")
+                    }
+                    let staged = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+                    let expectedRoot = root.appendingPathComponent("DownloadData", isDirectory: true).resolvingSymlinksInPath()
+                    guard staged.pathExtension == "app",
+                          staged.deletingLastPathComponent().deletingLastPathComponent().pathComponents == expectedRoot.pathComponents else {
+                        throw UpdateError.manifestRejected("下载包不在本次隔离测试目录")
+                    }
+                    incoming = staged
                 }
                 let pid = ProcessInfo.processInfo.processIdentifier
                 let started = Date().timeIntervalSince1970

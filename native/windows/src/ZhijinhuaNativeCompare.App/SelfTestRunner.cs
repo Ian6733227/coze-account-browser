@@ -66,6 +66,10 @@ internal sealed class SelfTestRunner
                 var background = await _form.VerifyBackgroundActivityAsync();
                 results.Add(new("background_pages_keep_working", background.Expected > 0 && background.Progressed == background.Expected,
                     $"{background.Progressed}/{background.Expected} background accounts received stream data and ran timers"));
+                var chrome = await _form.VerifyNativeChromeAsync();
+                results.Add(new("native_dark_theme", chrome.Theme, "theme applied to the native list and persisted"));
+                results.Add(new("native_window_close_and_restore", chrome.Window, "window moved to the notification area and restored"));
+                results.Add(new("native_offline_help", chrome.Help, "loaded the packaged file and tutorial control"));
                 results.Add(new("popup_preserves_opener_and_container", ready && await _form.VerifyPopupPreservesOpenerAsync(), "same-origin auth-style popup"));
                 var lifecycle = await _form.VerifyPauseAndClearAsync();
                 results.Add(new("pause_releases_view_and_reopens_saved_data", lifecycle.Pause, "temporary WebView2 profile"));

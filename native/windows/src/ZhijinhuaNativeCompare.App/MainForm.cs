@@ -137,8 +137,7 @@ internal sealed class MainForm : Form
         _themeBox.SelectedIndexChanged += (_, _) =>
         {
             if (_themeBox.SelectedIndex < 0) return;
-            _store.SetTheme(_themesOrdered[_themeBox.SelectedIndex].Id);
-            ApplyTheme();
+            ChooseTheme(_themesOrdered[_themeBox.SelectedIndex].Id);
         };
         foreach (var label in new[] { "刷新关", "15分", "30分", "60分", "24时" }) _refreshBox.Items.Add(label);
         _refreshBox.SelectedIndexChanged += (_, _) =>
@@ -752,6 +751,38 @@ internal sealed class MainForm : Form
         foreach (var session in _sessions.Values) session.SetPreferredColorScheme(theme.Scheme);
     }
 
+    private void ChooseTheme(string id)
+    {
+        _store.SetTheme(id);
+        ApplyTheme();
+    }
+
+    internal async Task<(bool Theme, bool Window, bool Help)> VerifyNativeChromeAsync()
+    {
+        if (!_launch.SelfTest) return (false, false, false);
+        var original = _store.Ui.Theme;
+        var dark = _config.Themes.First(theme => theme.Value.Scheme == "dark");
+        ChooseTheme(dark.Key);
+        var themeApplied = _sidebar.BackColor == ColorFromHex(dark.Value.Colors["sidebar"]) &&
+            new AccountStore(_paths, _config).Ui.Theme == dark.Key;
+        ChooseTheme(original);
+
+        Close();
+        var minimized = !Visible && !IsDisposed;
+        RestoreFromTray();
+        var restored = minimized && Visible && WindowState == FormWindowState.Normal;
+
+        using var help = new HelpForm(_paths.Root);
+        help.Show(this);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        try
+        {
+            while (!await help.HasLoadedTutorialHelpAsync().WaitAsync(stop.Token)) await Task.Delay(100, stop.Token);
+            return (themeApplied, restored, true);
+        }
+        catch (OperationCanceledException) { return (themeApplied, restored, false); }
+    }
+
     private static Color ColorFromHex(string hex)
     {
         var v = Convert.ToInt32(hex.TrimStart('#'), 16);
@@ -963,7 +994,7 @@ internal sealed class MainForm : Form
         var themes = new ToolStripMenuItem("主题");
         foreach (var theme in _themesOrdered) {
             var choice = new ToolStripMenuItem(theme.Label) { Checked = _store.Ui.Theme == theme.Id };
-            choice.Click += (_, _) => { _store.SetTheme(theme.Id); ApplyTheme(); }; themes.DropDownItems.Add(choice);
+            choice.Click += (_, _) => ChooseTheme(theme.Id); themes.DropDownItems.Add(choice);
         }
         menu.Items.Add(themes);
         var timer = new ToolStripMenuItem("定时刷新");

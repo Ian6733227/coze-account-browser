@@ -296,7 +296,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func themeMenuChanged(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
-        do { try runtime.store.setTheme(id); applyTheme() } catch { showError(error) }
+        do { try chooseTheme(id) } catch { showError(error) }
+    }
+
+    func chooseTheme(_ id: String) throws {
+        try runtime.store.setTheme(id)
+        applyTheme()
     }
     @objc private func timerMenuChanged(_ sender: NSMenuItem) {
         guard let minutes = sender.representedObject as? Int else { return }

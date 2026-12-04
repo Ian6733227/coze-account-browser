@@ -1,95 +1,75 @@
-param(
-  [string]$WorkRoot = "$env:TEMP\native-updater-qa-$PID"
-)
-$ErrorActionPreference = "Stop"
-$repoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$coreTests = Join-Path $repoRoot "tests/ZhijinhuaNativeCompare.Core.Tests/ZhijinhuaNativeCompare.Core.Tests.csproj"
-$appProj = Join-Path $repoRoot "src/ZhijinhuaNativeCompare.App/ZhijinhuaNativeCompare.App.csproj"
-$sharedIdentity = Join-Path $repoRoot "..\shared\app-identity.json"
-
-Write-Host "== Updater unit tests =="
-Push-Location $repoRoot
-dotnet test $coreTests --filter "FullyQualifiedName~UpdaterTests"
-if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
-
-Write-Host "== Publish app (Windows CI) =="
-$dist = Join-Path $WorkRoot "dist/app"
-dotnet publish $appProj -c Release -r win-x64 --self-contained true -o $dist
-if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
-Pop-Location
-
-$appExe = Get-ChildItem $dist -Filter "*.exe" | Where-Object { $_.Name -notmatch "Cli|test" } | Select-Object -First 1
-if (-not $appExe) { throw "App exe not found under $dist" }
-
-$owned = Join-Path $WorkRoot "owned"
-New-Item -ItemType Directory -Force -Path $owned | Out-Null
-"qa" | Set-Content (Join-Path $owned "OWNED.marker")
-@{ owner = "harness-$PID"; root = $owned } | ConvertTo-Json | Set-Content (Join-Path $owned "ownership-manifest.json")
-@{ allowedOrigin = "http://127.0.0.1:49201" } | ConvertTo-Json | Set-Content (Join-Path $owned "qa-download.marker")
-
-$dataRoot = Join-Path $owned "data"
-$target = Join-Path $owned "install/target"
-$incoming = Join-Path $owned "incoming-011"
-$backup = Join-Path $owned "backup-010"
-$quarantine = Join-Path $owned "quarantine"
-$helperDir = Join-Path $owned "helper-outside"
-foreach ($d in @($dataRoot, $target, $incoming, $quarantine, $helperDir)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
-
-function Install-FixtureApp([string]$dir, [string]$version) {
-  Copy-Item $appExe.FullName (Join-Path $dir $appExe.Name) -Force
-  $id = Get-Content $sharedIdentity -Raw | ConvertFrom-Json
-  $id.version = $version
-  $id.bundleId = "$($id.bundleId).qa.fixture"
-  $id | ConvertTo-Json | Set-Content (Join-Path $dir "app-identity.json")
-  if ($version -eq "0.1.0") { "cookie=preserved" | Set-Content (Join-Path $dir "fixture-data.txt") }
+param([Parameter(Mandatory=$true)][string]$PublishedApp, [Parameter(Mandatory=$true)][string]$Output)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$identityPath = Join-Path $root '../shared/app-identity.json'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$binary = '智进化AI聚合工作台-原生对照版.exe'
+if (!(Test-Path (Join-Path $PublishedApp $binary))) { throw 'Missing exact published candidate' }
+function Own([string]$path, [bool]$directory) {
+  $sec = if ($directory) { [System.Security.AccessControl.DirectorySecurity]::new() } else { [System.Security.AccessControl.FileSecurity]::new() }
+  $sec.SetOwner($sid)
+  Set-Acl -Path $path -AclObject $sec
 }
-Install-FixtureApp $target "0.1.0"
-Install-FixtureApp $incoming "0.1.1"
-
-$fingerprintFile = Join-Path $owned "expected-fingerprint.txt"
-$env:UPDATER_FP_DIR = $target
-$env:UPDATER_FP_OUT = $fingerprintFile
-dotnet test $coreTests --filter "FullyQualifiedName~UpdaterTests.ExportFingerprint_for_harness"
-if (-not (Test-Path $fingerprintFile)) { throw "expected-fingerprint.txt not written" }
-$expectedFp = (Get-Content $fingerprintFile -Raw).Trim()
-
-$planPath = Join-Path $owned "update-plan.json"
-$nonce = [guid]::NewGuid().ToString("N")
-$started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-$identity = Get-Content $sharedIdentity -Raw | ConvertFrom-Json
-
-$plan = [ordered]@{
-  target = $target
-  incoming = $incoming
-  backup = $backup
-  quarantineRoot = $quarantine
-  helperPath = (Join-Path $helperDir $appExe.Name)
-  readyMarker = (Join-Path $dataRoot "update-ready.json")
-  lockPath = (Join-Path $owned "install.lock")
-  candidateDataRoot = $dataRoot
-  oldVersion = "0.1.0"
-  version = "0.1.1"
-  expectedFingerprint = $expectedFp
-  pid = 0
-  shutdownStartedAt = $started
-  shutdown = (Join-Path $dataRoot "shutdown-receipt.json")
-  nonce = $nonce
-  result = (Join-Path $owned "helper-result.json")
-  relaunchArgs = @("--data-root", $dataRoot)
-  appId = $identity.appId
-  qaFixture = $true
+function Write-Owned([string]$path, [string]$body) {
+  [System.IO.File]::WriteAllText($path,$body)
+  Own $path $false
 }
-$plan | ConvertTo-Json -Depth 6 | Set-Content $planPath
-
-Copy-Item $appExe.FullName (Join-Path $helperDir $appExe.Name) -Force
-Get-ChildItem $appExe.DirectoryName -Filter "*.dll" | Copy-Item -Destination $helperDir -Force -ErrorAction SilentlyContinue
-Get-ChildItem $appExe.DirectoryName -Filter "*.json" | Copy-Item -Destination $helperDir -Force -ErrorAction SilentlyContinue
-
-$old = Start-Process -FilePath $appExe.FullName -ArgumentList @("--qa-old-app-shutdown", $planPath) -PassThru -Wait
-if ($old.ExitCode -ne 0) { throw "qa old app shutdown failed $($old.ExitCode)" }
-
-$helper = Start-Process -FilePath (Join-Path $helperDir $appExe.Name) -ArgumentList @("--update-helper", $planPath) -PassThru -Wait
-if ($helper.ExitCode -ne 0) { throw "helper failed $($helper.ExitCode)" }
-if (-not (Test-Path (Join-Path $target "fixture-data.txt"))) { throw "fixture data not preserved" }
-Write-Host "Outside-helper E2E harness OK"
-exit 0
+function Run([string]$exe, [string[]]$words) {
+  $info = [Diagnostics.ProcessStartInfo]::new($exe)
+  $info.UseShellExecute = $false
+  foreach ($w in $words) { $info.ArgumentList.Add($w) }
+  $p = [Diagnostics.Process]::Start($info)
+  try {
+    if (!$p.WaitForExit(120000)) { throw 'Owned updater process timed out' }
+    return $p.ExitCode
+  } finally { $p.Dispose() }
+}
+$results = @()
+foreach ($rollback in @($false,$true)) {
+  $work = Join-Path $env:RUNNER_TEMP ('native-updater-qa-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory $work | Out-Null
+  Own $work $true
+  $nonce = [guid]::NewGuid().ToString('N')
+  $meta = Get-Content $identityPath -Raw | ConvertFrom-Json
+  Write-Owned (Join-Path $work 'OWNED.marker') $nonce
+  Write-Owned (Join-Path $work $meta.candidateRootMarker) (@{ appId=$meta.appId; owner=[Environment]::UserName } | ConvertTo-Json -Compress)
+  Write-Owned (Join-Path $work 'ownership-manifest.json') (@{ root=$work; synthetic=$true; purpose='detached-update' } | ConvertTo-Json -Compress)
+  Write-Owned (Join-Path $work 'persistence.txt') $nonce
+  if ($rollback) { Write-Owned (Join-Path $work 'refuse-ready.marker') 'simulate readiness failure' }
+  $target = Join-Path $work 'target'
+  $incoming = Join-Path $work 'incoming'
+  $helper = Join-Path $work 'helper'
+  $quarantine = Join-Path $work 'quarantine'
+  $backup = Join-Path $quarantine 'backup'
+  foreach ($dest in @($target,$incoming,$helper)) {
+    Copy-Item -LiteralPath $PublishedApp -Destination $dest -Recurse
+  }
+  $meta.bundleId += '.qa.fixture'
+  $meta.version = '0.1.0'
+  Write-Owned (Join-Path $target 'app-identity.json') ($meta | ConvertTo-Json -Compress)
+  $meta.version = '0.1.1'
+  Write-Owned (Join-Path $incoming 'app-identity.json') ($meta | ConvertTo-Json -Compress)
+  $plan = [ordered]@{
+    target=$target; incoming=$incoming; backup=$backup; quarantineRoot=$quarantine
+    helperPath=(Join-Path $helper $binary); readyMarker=(Join-Path $work 'update-ready.json'); lockPath=(Join-Path $work 'update.lock')
+    candidateDataRoot=$work; oldVersion='0.1.0'; version='0.1.1'; appId=$meta.appId
+    pid=0; shutdownStartedAt=0; shutdown=(Join-Path $work 'shutdown-receipt.json'); nonce=$nonce
+    result=(Join-Path $work 'helper-result.json'); qaFixture=$true
+  }
+  $planPath = Join-Path $work 'plan.json'
+  Write-Owned $planPath ($plan | ConvertTo-Json -Compress)
+  $old = Run (Join-Path $target $binary) @('--qa-old-app-shutdown', $planPath)
+  if ($old -ne 0) { throw "Old QA executable failed $old" }
+  $exitCode = Run $plan.helperPath @('--update-helper', $planPath)
+  $actual = (Get-Content (Join-Path $target 'app-identity.json') -Raw | ConvertFrom-Json).version
+  $result = Get-Content $plan.result -Raw | ConvertFrom-Json
+  $dataKept = (Get-Content (Join-Path $work 'persistence.txt') -Raw) -eq $nonce
+  if ($rollback) {
+    if ($exitCode -ne 2 -or $result.phase -ne 'rolled_back' -or $actual -ne '0.1.0' -or !$dataKept -or (Get-Content (Join-Path $work 'rollback-launch.txt') -Raw) -ne '0.1.0') { throw 'Rollback or old version restart failed' }
+  } else {
+    if ($exitCode -ne 0 -or $result.phase -ne 'installed' -or $actual -ne '0.1.1' -or !$dataKept -or !(Test-Path $backup)) { throw 'Detached install or persistence verification failed' }
+    if ((Get-Content $plan.readyMarker -Raw | ConvertFrom-Json).nonce -ne $nonce) { throw 'New process did not publish matching ready' }
+  }
+  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; exitCode=$exitCode; persisted=$dataKept }
+}
+@{ cases=$results; scope='Separate executable helper with QA bundles and synthetic data. No live feed or GUI session upgrade.' } | ConvertTo-Json -Depth 8 | Set-Content $Output

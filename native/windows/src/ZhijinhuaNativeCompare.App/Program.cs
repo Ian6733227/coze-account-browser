@@ -11,6 +11,11 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] is "--qa-old-app-shutdown" or "--qa-new-app-ready" or "--qa-rollback-launch")
+        {
+            Environment.ExitCode = UpdateHelperEntry.RunQa(args[0], args[1]);
+            return;
+        }
         var launch = LaunchOptions.Parse(args);
         if (launch.UpdateHelperPlan != null)
         {

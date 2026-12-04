@@ -51,4 +51,5 @@ try {
   Write-OwnedFile $stop 'stop'
   if (-not $fixture.WaitForExit(15000)) { Write-Error 'Owned fixture did not exit normally' }
 }
+& "$root/scripts/updater-harness.ps1" -PublishedApp (Join-Path $dist 'app') -Output (Join-Path $DataRoot 'updater-report.json')
 Write-Host "Scoped native Windows synthetic smoke completed; root $DataRoot (retained)"

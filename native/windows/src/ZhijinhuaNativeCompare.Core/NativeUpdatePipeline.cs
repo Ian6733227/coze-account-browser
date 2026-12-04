@@ -169,7 +169,8 @@ public static class NativeUpdatePipeline
             LockPath = lockPath,
             CandidateDataRoot = candidateDataRoot,
             OldVersion = identity.Version,
-            Version = "",
+            Version = JsonSerializer.Deserialize<AppIdentity>(File.ReadAllText(Path.Combine(incomingDir, "app-identity.json")), UpdateJson.Identity)!.Version,
+            ExpectedIncomingFingerprint = UpdateNativeInstaller.FingerprintTargetDirectory(incomingDir),
             ExpectedFingerprint = expectedFingerprint,
             Pid = handshake.Pid,
             ShutdownStartedAt = handshake.StartedAt,
@@ -182,8 +183,23 @@ public static class NativeUpdatePipeline
     }
 }
 
-internal static class UpdatePlanPathGuard
+public static class UpdatePlanPathGuard
 {
+    public static void ValidateQaPaths(UpdateInstallPlan plan, AppIdentity identity)
+    {
+        var root = Path.GetFullPath(plan.CandidateDataRoot);
+        var marker = Path.Combine(root, "OWNED.marker");
+        _ = new DataPaths(root, identity);
+        PrivatePath.RequireOwned(marker);
+        if (!Path.GetFileName(root).StartsWith("native-updater-qa-", StringComparison.Ordinal) || File.ReadAllText(marker) != plan.Nonce)
+            throw new InvalidOperationException("不属于当前合成更新");
+        ValidatePlan(identity, plan.Target, plan.Incoming, plan.Backup, plan.QuarantineRoot, root, plan.HelperPath);
+        foreach (var relative in new[] { plan.Target, plan.Incoming, plan.HelperPath })
+            for (var path = Path.GetFullPath(relative); Under(path, root); path = Path.GetDirectoryName(path)!)
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("更新路径不能经过重解析点");
+    }
+
     public static void ValidatePlan(
         AppIdentity identity,
         string targetDir,
@@ -205,18 +221,24 @@ internal static class UpdatePlanPathGuard
         var qa = File.Exists(owned) && File.Exists(manifest);
         if (qa)
         {
-            if (!target.StartsWith(dataRoot, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("QA 目标不在 owned root");
-            if (!backup.StartsWith(quarantine, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("QA backup 路径无效");
+            if (!Under(target, dataRoot) || !Under(incoming, dataRoot) || !Under(quarantine, dataRoot)) throw new InvalidOperationException("QA 目标不在 owned root");
+            if (!Under(backup, quarantine)) throw new InvalidOperationException("QA backup 路径无效");
         }
         else
         {
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var allowed = Path.Combine(local, identity.DataDirName, "install");
-            if (!target.StartsWith(allowed, StringComparison.OrdinalIgnoreCase))
+            if (!Under(target, allowed))
                 throw new InvalidOperationException("生产目标路径越界");
         }
-        if (Path.GetFullPath(helperPath).StartsWith(target, StringComparison.OrdinalIgnoreCase))
+        if (Under(Path.GetFullPath(helperPath), target))
             throw new InvalidOperationException("helper 不能在 target 内");
         if (!Directory.Exists(incoming)) throw new InvalidOperationException("incoming 不存在");
+        if (new[] { target, incoming, backup, quarantine }.Distinct(StringComparer.OrdinalIgnoreCase).Count() != 4)
+            throw new InvalidOperationException("更新各路径不得重叠");
+        if (qa && !Under(Path.GetFullPath(helperPath), dataRoot))
+            throw new InvalidOperationException("QA helper 目录越界");
     }
+    private static bool Under(string child, string parent) =>
+        child.StartsWith(parent.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 }

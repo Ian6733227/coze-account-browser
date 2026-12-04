@@ -28,6 +28,7 @@ public sealed class UpdateInstallPlan
     public string? BundleId { get; set; }
     public string? RelaunchExecutable { get; set; }
     public bool QaFixture { get; set; }
+    public string? ExpectedIncomingFingerprint { get; set; }
 }
 
 public sealed class UpdateExecuteResult
@@ -102,15 +103,23 @@ public static class UpdateNativeInstaller
 
     public static UpdateExecuteResult ExecuteOutsideHelper(UpdateInstallPlan plan, AppIdentity identity)
     {
-        if (!string.IsNullOrEmpty(plan.AppId) && plan.AppId != identity.AppId)
-            throw new InvalidOperationException("plan appId 不匹配");
-        plan.Version = JsonSerializer.Deserialize<AppIdentity>(
-            File.ReadAllText(Path.Combine(plan.Incoming, "app-identity.json")), UpdateJson.Identity)!.Version;
+        if (plan.AppId != identity.AppId || plan.Pid <= 0 || plan.ShutdownStartedAt <= 0)
+            throw new InvalidOperationException("更新计划身份或退出收据无效");
+        if (!Version.TryParse(plan.Version, out var version) || !Version.TryParse(plan.OldVersion, out var old) || version <= old)
+            throw new InvalidOperationException("更新版本必须高于已安装版本");
         UpdatePlanPathGuard.ValidatePlan(
             identity, plan.Target, plan.Incoming, plan.Backup, plan.QuarantineRoot,
             plan.CandidateDataRoot, plan.HelperPath);
-        if (!File.Exists(plan.HelperPath))
-            throw new InvalidOperationException("helper 未复制到 target 外");
+        if (!File.Exists(plan.HelperPath) ||
+            !string.Equals(Path.GetFullPath(plan.HelperPath), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("helper 须从计划指定的独立目录启动");
+        var root = Path.GetFullPath(plan.CandidateDataRoot);
+        foreach (var path in new[] { plan.ReadyMarker, plan.Shutdown, plan.LockPath, plan.Result! }) {
+            if (string.IsNullOrWhiteSpace(path) || !Path.GetFullPath(path).StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("更新收据路径越界");
+        }
+        if (File.Exists(plan.ReadyMarker) || File.Exists(plan.Result))
+            throw new InvalidOperationException("更新运行必须使用新的收据路径");
         Directory.CreateDirectory(Path.GetDirectoryName(plan.LockPath)!);
         using var lockStream = new FileStream(plan.LockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
@@ -119,8 +128,12 @@ public static class UpdateNativeInstaller
             var current = FingerprintTargetDirectory(plan.Target);
             if (!string.Equals(current, plan.ExpectedFingerprint, StringComparison.Ordinal))
                 throw new InvalidOperationException("CAS 指纹不匹配");
-            if (File.Exists(plan.Backup))
+            if (File.Exists(plan.Backup) || Directory.Exists(plan.Backup))
                 throw new InvalidOperationException("backup 已存在");
+            if (FingerprintTargetDirectory(plan.Incoming) != plan.ExpectedIncomingFingerprint)
+                throw new InvalidOperationException("入包指纹变化");
+            ValidatePayloadIdentity(plan.Target, identity, plan.OldVersion, plan.QaFixture);
+            ValidatePayloadIdentity(plan.Incoming, identity, plan.Version, plan.QaFixture);
             Directory.CreateDirectory(plan.QuarantineRoot);
             var moved = false;
             try
@@ -132,16 +145,11 @@ public static class UpdateNativeInstaller
                 }
                 Directory.Move(plan.Incoming, plan.Target);
                 var relaunch = Path.Combine(plan.Target, FindMainExe(plan.Target));
-                var args = plan.QaFixture
-                    ? $"--qa-new-app-ready \"{WriteQaNewAppPlan(plan)}\""
-                    : (plan.RelaunchArgs != null ? string.Join(' ', plan.RelaunchArgs) : "");
-                var relaunchProc = Process.Start(new ProcessStartInfo
-                {
-                    FileName = relaunch,
-                    Arguments = args,
-                    UseShellExecute = false
-                }) ?? throw new InvalidOperationException("无法启动新应用");
-                WaitForReadyMarker(plan, identity, TimeSpan.FromSeconds(45));
+                var info = new ProcessStartInfo(relaunch) { UseShellExecute = false };
+                var args = plan.QaFixture ? new[] { "--qa-new-app-ready", WriteQaNewAppPlan(plan) } : plan.RelaunchArgs?.ToArray() ?? Array.Empty<string>();
+                foreach (var argument in args) info.ArgumentList.Add(argument);
+                using var relaunchProc = Process.Start(info) ?? throw new InvalidOperationException("无法启动新应用");
+                WaitForReadyMarker(plan, identity, relaunchProc, TimeSpan.FromSeconds(45));
                 return new UpdateExecuteResult { Phase = "installed", Version = plan.Version, Backup = plan.Backup };
             }
             catch (Exception ex)
@@ -162,6 +170,7 @@ public static class UpdateNativeInstaller
         var quarantine = Path.Combine(plan.QuarantineRoot, "failed-" + Guid.NewGuid().ToString("N"));
         try
         {
+            if (!moved) return reason;
             if (Directory.Exists(plan.Target))
             {
                 Directory.Move(plan.Target, quarantine);
@@ -173,15 +182,13 @@ public static class UpdateNativeInstaller
             var oldExe = plan.RelaunchExecutable != null
                 ? Path.Combine(plan.Target, Path.GetFileName(plan.RelaunchExecutable))
                 : Path.Combine(plan.Target, FindMainExe(plan.Target));
-            if (File.Exists(oldExe))
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = oldExe,
-                    Arguments = plan.RelaunchArgs != null ? string.Join(' ', plan.RelaunchArgs) : "",
-                    UseShellExecute = false
-                });
-            }
+            if (!File.Exists(oldExe)) throw new FileNotFoundException("回退应用可执行文件缺失");
+            var info = new ProcessStartInfo(oldExe) { UseShellExecute = false };
+            var args = plan.QaFixture ? new[] { "--qa-rollback-launch", WriteQaNewAppPlan(plan) } : plan.RelaunchArgs?.ToArray() ?? Array.Empty<string>();
+            foreach (var argument in args) info.ArgumentList.Add(argument);
+            using var child = Process.Start(info) ?? throw new InvalidOperationException("无法重开回退应用");
+            if (plan.QaFixture && (!child.WaitForExit(10000) || child.ExitCode != 0))
+                throw new InvalidOperationException("回退版本运行确认失败");
             return reason;
         }
         catch (Exception ex)
@@ -190,7 +197,7 @@ public static class UpdateNativeInstaller
         }
     }
 
-    private static void WaitForReadyMarker(UpdateInstallPlan plan, AppIdentity identity, TimeSpan timeout)
+    private static void WaitForReadyMarker(UpdateInstallPlan plan, AppIdentity identity, Process child, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow.Add(timeout);
         while (DateTime.UtcNow < deadline)
@@ -202,11 +209,22 @@ public static class UpdateNativeInstaller
                 if (marker.Nonce != plan.Nonce) throw new InvalidOperationException("ready nonce 不匹配");
                 if (marker.AppId != identity.AppId) throw new InvalidOperationException("ready appId 不匹配");
                 if (marker.Version != plan.Version) throw new InvalidOperationException("ready version 不匹配");
+                if (!string.Equals(marker.DataRoot, plan.CandidateDataRoot, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("ready 资料目录不匹配");
                 return;
             }
+            if (child.HasExited) throw new InvalidOperationException("新应用在就绪前退出");
             Thread.Sleep(200);
         }
         throw new TimeoutException("新应用 ready 标记超时");
+    }
+
+    private static void ValidatePayloadIdentity(string path, AppIdentity identity, string version, bool qa)
+    {
+        NativeUpdatePipeline.VerifyPayloadPeAndIdentity(path);
+        var metadata = JsonSerializer.Deserialize<AppIdentity>(File.ReadAllText(Path.Combine(path, "app-identity.json")), UpdateJson.Identity)!;
+        var bundle = qa ? identity.BundleId + ".qa.fixture" : identity.BundleId;
+        if (metadata.AppId != identity.AppId || metadata.BundleId != bundle || metadata.Version != version)
+            throw new InvalidOperationException("更新包含不同应用或版本");
     }
 
     private static string FindMainExe(string appDir) =>

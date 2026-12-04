@@ -97,3 +97,4 @@ jobs:
             ${{ runner.temp }}/native-win-smoke-*/self-test-phase*.json
             ${{ runner.temp }}/native-win-smoke-*/startup-error.json
             ${{ runner.temp }}/native-win-smoke-*/ownership-manifest.json
+            ${{ runner.temp }}/native-win-smoke-*/updater-report.json

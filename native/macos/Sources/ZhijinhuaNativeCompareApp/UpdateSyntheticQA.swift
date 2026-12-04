@@ -11,7 +11,7 @@ enum UpdateSyntheticQA {
 
     static func generateKeypair() -> Keypair {
         let privateKey = Curve25519.Signing.PrivateKey()
-        let der = Data(repeating: 0x00, count: 12) + privateKey.publicKey.rawRepresentation
+        let der = Data([0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00]) + privateKey.publicKey.rawRepresentation
         return Keypair(privateKey: privateKey, publicDER: der)
     }
 

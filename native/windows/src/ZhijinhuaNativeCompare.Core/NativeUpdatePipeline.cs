@@ -1,6 +1,6 @@
-using System.Net.Http.Headers;
+using System.IO.Compression;
+using System.Net;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace Zhijinhua.NativeCompare.Core;
@@ -16,101 +16,207 @@ public sealed class UpdateShutdownHandshake
 
 public static class NativeUpdatePipeline
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
+    private const long MaxZipUncompressed = 256 * 1024 * 1024;
 
-    public static async Task<string> DownloadToStagedFileAsync(UpdateManifest manifest, string allowedHost, string destPath, CancellationToken token)
+    public static HttpClient CreateProductionDownloadClient() =>
+        new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+        {
+            Timeout = TimeSpan.FromMinutes(10)
+        };
+
+    public static async Task<string> DownloadToStagedFileAsync(
+        UpdateManifest manifest,
+        string destPath,
+        CancellationToken token,
+        UpdateQaDownloadOrigin? qaOrigin = null)
     {
-        var url = manifest.Urls.FirstOrDefault(u => Uri.TryCreate(u, UriKind.Absolute, out var x) &&
-            string.Equals(x.Host, allowedHost, StringComparison.OrdinalIgnoreCase) && x.Scheme == "http")
-            ?? throw new InvalidOperationException("更新 URL 不在允许列表。");
-        using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
-        if ((int)resp.StatusCode is >= 300 and < 400)
-            throw new InvalidOperationException("更新下载不允许重定向。");
-        resp.EnsureSuccessStatusCode();
-        if (resp.Content.Headers.ContentLength is long len && len != manifest.Size)
-            throw new InvalidOperationException("更新大小不匹配。");
-        await using var stream = await resp.Content.ReadAsStreamAsync(token);
-        await using var file = File.Create(destPath);
+        var url = manifest.Urls.FirstOrDefault()
+            ?? throw new InvalidOperationException("缺少下载 URL");
+        if (qaOrigin == null)
+        {
+            if (!UpdateVerifier.IsApprovedProductionHttpsUrl(url))
+                throw new InvalidOperationException("运行时禁止该下载源");
+        }
+        else if (!qaOrigin.Allows(url))
+        {
+            throw new InvalidOperationException("QA 下载源不匹配");
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+        if (File.Exists(destPath)) throw new IOException("下载目标必须是新文件");
+        await using var dest = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+        using var http = CreateProductionDownloadClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        if ((int)response.StatusCode is >= 300 and < 400)
+            throw new InvalidOperationException("不允许重定向");
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength is long len && len != manifest.Size)
+            throw new InvalidOperationException("Content-Length 不匹配");
+        await using var body = await response.Content.ReadAsStreamAsync(token);
         using var sha = SHA256.Create();
         var buffer = new byte[81920];
         long total = 0;
         int read;
-        while ((read = await stream.ReadAsync(buffer, token)) > 0)
+        while ((read = await body.ReadAsync(buffer, token)) > 0)
         {
             total += read;
-            if (total > manifest.Size + 1024) throw new InvalidOperationException("更新大小超出预期。");
+            if (total != manifest.Size && total > manifest.Size)
+                throw new InvalidOperationException("下载超出声明大小");
             sha.TransformBlock(buffer, 0, read, null, 0);
-            await file.WriteAsync(buffer.AsMemory(0, read), token);
+            await dest.WriteAsync(buffer.AsMemory(0, read), token);
         }
         sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        if (total != manifest.Size) throw new InvalidOperationException("下载大小不匹配");
         var hash = Convert.ToHexString(sha.Hash!).ToLowerInvariant();
         if (!hash.Equals(manifest.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("更新哈希校验失败。");
+            throw new InvalidOperationException("SHA256 不匹配");
         return destPath;
     }
 
-    public static void VerifyBundleIdentity(string stagedDir, string expectedAppId, string expectedVersion)
+    public static string ExtractAndValidateArchive(string zipPath, string ownedStageRoot)
     {
-        var identityPath = Path.Combine(stagedDir, "app-identity.json");
-        if (!File.Exists(identityPath)) throw new InvalidOperationException("更新包缺少身份文件。");
-        var id = JsonSerializer.Deserialize<AppIdentity>(File.ReadAllText(identityPath))!;
-        if (id.AppId != expectedAppId || id.Version != expectedVersion)
-            throw new InvalidOperationException("更新包身份不匹配。");
+        Directory.CreateDirectory(ownedStageRoot);
+        var stage = Path.Combine(ownedStageRoot, "payload-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long uncompressed = 0;
+        using (var zip = ZipFile.OpenRead(zipPath))
+        {
+            foreach (var entry in zip.Entries)
+            {
+                if (string.IsNullOrEmpty(entry.Name) && entry.FullName.EndsWith('/')) continue;
+                var name = entry.FullName.Replace('\\', '/');
+                if (name.Contains("..", StringComparison.Ordinal) || name.StartsWith('/') || name.Contains(':'))
+                    throw new InvalidOperationException("压缩路径非法");
+                if (!seen.Add(name)) throw new InvalidOperationException("压缩路径重复");
+                uncompressed += entry.Length;
+                if (uncompressed > MaxZipUncompressed) throw new InvalidOperationException("压缩炸弹");
+                var dest = Path.GetFullPath(Path.Combine(stage, name));
+                if (!dest.StartsWith(Path.GetFullPath(stage), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("ZipSlip");
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                if (entry.Length == 0 && name.EndsWith('/')) continue;
+                entry.ExtractToFile(dest, overwrite: false);
+                var attrs = File.GetAttributes(dest);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("符号链接不允许");
+            }
+        }
+        var appDir = FindSingleAppPayload(stage);
+        VerifyPayloadPeAndIdentity(appDir);
+        return appDir;
     }
 
-    public static FileStream AcquireInstallLock(string lockPath)
+    private static string FindSingleAppPayload(string stage)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
-        return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var identityFiles = Directory.GetFiles(stage, "app-identity.json", SearchOption.AllDirectories);
+        if (identityFiles.Length != 1) throw new InvalidOperationException("包内身份文件数量无效");
+        return Path.GetDirectoryName(identityFiles[0])!;
     }
 
-    public static UpdateInstallPlan BuildPlan(DataPaths paths, string targetDir, string incomingDir, string backupDir, string version, UpdateShutdownHandshake handshake)
+    public static void VerifyPayloadPeAndIdentity(string appDir)
     {
+        var identityPath = Path.Combine(appDir, "app-identity.json");
+        var id = JsonSerializer.Deserialize<AppIdentity>(File.ReadAllText(identityPath), UpdateJson.Identity)
+            ?? throw new InvalidOperationException("身份 JSON 无效");
+        if (id.AppId.Contains("electron", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("拒绝 Electron 身份");
+        var exe = Directory.GetFiles(appDir, "*.exe", SearchOption.TopDirectoryOnly).SingleOrDefault()
+            ?? throw new InvalidOperationException("缺少可执行文件");
+        ValidatePeHeader(exe);
+    }
+
+    private static void ValidatePeHeader(string exePath)
+    {
+        Span<byte> header = stackalloc byte[2];
+        using var fs = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (fs.Read(header) != 2 || header[0] != (byte)'M' || header[1] != (byte)'Z')
+            throw new InvalidOperationException("非 PE 可执行文件");
+    }
+
+    public static UpdateInstallPlan BuildPlan(
+        AppIdentity identity,
+        string targetDir,
+        string incomingDir,
+        string backupDir,
+        string quarantineRoot,
+        string helperPath,
+        string readyMarker,
+        string lockPath,
+        string candidateDataRoot,
+        UpdateShutdownHandshake handshake,
+        string expectedFingerprint,
+        string? resultPath = null)
+    {
+        UpdatePlanPathGuard.ValidatePlan(
+            identity,
+            targetDir,
+            incomingDir,
+            backupDir,
+            quarantineRoot,
+            candidateDataRoot,
+            helperPath);
         return new UpdateInstallPlan
         {
             Target = targetDir,
             Incoming = incomingDir,
             Backup = backupDir,
-            Version = version,
-            Expected = paths.Identity.AppId,
+            QuarantineRoot = quarantineRoot,
+            HelperPath = helperPath,
+            ReadyMarker = readyMarker,
+            LockPath = lockPath,
+            CandidateDataRoot = candidateDataRoot,
+            OldVersion = identity.Version,
+            Version = "",
+            ExpectedFingerprint = expectedFingerprint,
             Pid = handshake.Pid,
+            ShutdownStartedAt = handshake.StartedAt,
             Shutdown = handshake.ReceiptPath,
             Nonce = handshake.Nonce,
-            OldVersion = paths.Identity.Version
+            Result = resultPath,
+            AppId = identity.AppId,
+            BundleId = identity.BundleId
         };
     }
+}
 
-    public static void InstallUnderLock(UpdateInstallPlan plan, string lockTokenPath, string readyMarker)
+internal static class UpdatePlanPathGuard
+{
+    public static void ValidatePlan(
+        AppIdentity identity,
+        string targetDir,
+        string incomingDir,
+        string backupDir,
+        string quarantineRoot,
+        string candidateDataRoot,
+        string helperPath)
     {
-        var expected = File.Exists(lockTokenPath) ? File.ReadAllText(lockTokenPath).Trim() : "";
-        using (AcquireInstallLock(plan.Target + ".install.lock"))
+        var target = Path.GetFullPath(targetDir);
+        var incoming = Path.GetFullPath(incomingDir);
+        var backup = Path.GetFullPath(backupDir);
+        var quarantine = Path.GetFullPath(quarantineRoot);
+        var dataRoot = Path.GetFullPath(candidateDataRoot);
+        if (target.Contains(identity.ElectronDataDirName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("目标不能位于 Electron 路径");
+        var owned = Path.Combine(dataRoot, "OWNED.marker");
+        var manifest = Path.Combine(dataRoot, "ownership-manifest.json");
+        var qa = File.Exists(owned) && File.Exists(manifest);
+        if (qa)
         {
-            if (expected.Length > 0 && File.Exists(lockTokenPath) && File.ReadAllText(lockTokenPath).Trim() != expected)
-                throw new InvalidOperationException("安装锁 CAS 校验失败。");
-            var result = UpdateNativeInstaller.Install(plan);
-            AtomicWrite.WriteText(readyMarker, JsonSerializer.Serialize(result) + "\n");
+            if (!target.StartsWith(dataRoot, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("QA 目标不在 owned root");
+            if (!backup.StartsWith(quarantine, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("QA backup 路径无效");
         }
-    }
-
-    public static void RollbackWithErrors(UpdateInstallPlan plan, string errorLog)
-    {
-        try { UpdateNativeInstaller.Rollback(plan); }
-        catch (Exception ex)
+        else
         {
-            AtomicWrite.WriteText(errorLog, ex.Message + "\n");
-            throw;
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var allowed = Path.Combine(local, identity.DataDirName, "install");
+            if (!target.StartsWith(allowed, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("生产目标路径越界");
         }
-    }
-
-    public static async Task WaitReadyOrRollbackAsync(string readyMarker, UpdateInstallPlan plan, TimeSpan timeout, string errorLog)
-    {
-        var deadline = DateTime.UtcNow.Add(timeout);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (File.Exists(readyMarker)) return;
-            await Task.Delay(200);
-        }
-        RollbackWithErrors(plan, errorLog);
-        throw new TimeoutException("更新就绪标记超时，已回退。");
+        if (Path.GetFullPath(helperPath).StartsWith(target, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("helper 不能在 target 内");
+        if (!Directory.Exists(incoming)) throw new InvalidOperationException("incoming 不存在");
     }
 }

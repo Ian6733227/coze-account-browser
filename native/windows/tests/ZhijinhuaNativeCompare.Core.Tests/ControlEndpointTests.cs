@@ -11,7 +11,8 @@ public class ControlEndpointTests
         var config = SharedConfig.Load();
         var root = Path.Combine(Path.GetTempPath(), "ep-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        File.WriteAllText(Path.Combine(root, config.Identity.CandidateRootMarker), "{}\n");
+        PrivatePath.SecureDirectory(root);
+        File.WriteAllText(Path.Combine(root, config.Identity.CandidateRootMarker), System.Text.Json.JsonSerializer.Serialize(new { appId = config.Identity.AppId, owner = Environment.UserName }));
         try
         {
             var paths = new DataPaths(root, config.Identity);

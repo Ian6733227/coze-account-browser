@@ -9,7 +9,7 @@ final class ArchiveDownload: NSObject, URLSessionDataDelegate {
     private let destination: URL
     private let approved: (URL) -> Bool
     private var count = 0
-    private var hash = SHA256()
+    private var digestState = SHA256()
     private var handle: FileHandle?
     private var continuation: CheckedContinuation<Void, Error>?
     private var session: URLSession?
@@ -47,12 +47,12 @@ final class ArchiveDownload: NSObject, URLSessionDataDelegate {
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive bytes: Data) {
         guard count + bytes.count <= expected else { failure = UpdateError.downloadRejected("下载大小超限"); dataTask.cancel(); return }
-        do { try handle?.write(contentsOf: bytes); hash.update(data: bytes); count += bytes.count }
+        do { try handle?.write(contentsOf: bytes); digestState.update(data: bytes); count += bytes.count }
         catch { failure = error; dataTask.cancel() }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let failure = failure ?? error { complete(failure); return }
-        let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        let actual = digestState.finalize().map { String(format: "%02x", $0) }.joined()
         guard count == expected, actual == digest else { complete(UpdateError.downloadRejected("下载大小或 SHA256 不匹配")); return }
         complete(nil)
     }

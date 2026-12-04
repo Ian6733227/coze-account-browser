@@ -11,7 +11,8 @@ public class AccountStoreTests
         var config = SharedConfig.Load();
         var root = Path.Combine(Path.GetTempPath(), "native-store-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        File.WriteAllText(Path.Combine(root, config.Identity.CandidateRootMarker), "{}\n");
+        PrivatePath.SecureDirectory(root);
+        File.WriteAllText(Path.Combine(root, config.Identity.CandidateRootMarker), System.Text.Json.JsonSerializer.Serialize(new { appId = config.Identity.AppId, owner = Environment.UserName }));
         var paths = new DataPaths(root, config.Identity);
         paths.EnsureRoot();
         return (paths, config, root);
@@ -41,7 +42,7 @@ public class AccountStoreTests
         File.WriteAllText(paths.AccountsFile, bad);
         try
         {
-            Assert.Throws<InvalidOperationException>(() => new AccountStore(paths, config));
+            Assert.Throws<System.Text.Json.JsonException>(() => new AccountStore(paths, config));
             Assert.Equal(bad, File.ReadAllText(paths.AccountsFile));
         }
         finally { Directory.Delete(root, true); }

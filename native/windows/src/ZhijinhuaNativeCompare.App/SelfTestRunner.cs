@@ -38,7 +38,7 @@ internal sealed class SelfTestRunner
                 await WriteManifestAsync(results, exitCode: results.Any(r => !r.Ok) ? 10 : 0);
                 return results.Any(r => !r.Ok) ? 10 : 0;
             }
-            results.AddRange(await SyntheticUpdateCasesAsync());
+            // Outside-helper acceptance runs in scripts/updater-harness.ps1, never wait on our own PID.
         }
         if (_launch.SelfTestPhase == 2)
         {
@@ -67,90 +67,8 @@ internal sealed class SelfTestRunner
         }
         catch (Exception ex)
         {
-            return new(name, !expectOk, ex.Message);
+            return new(name, false, ex.Message);
         }
-    }
-
-    private async Task<List<SelfTestCase>> SyntheticUpdateCasesAsync()
-    {
-        var list = new List<SelfTestCase>();
-        var qaRoot = Path.Combine(_paths.Root, ".qa-update-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(qaRoot);
-        File.WriteAllText(Path.Combine(qaRoot, "OWNED.marker"), "qa\n");
-        File.WriteAllText(Path.Combine(qaRoot, _paths.Identity.CandidateRootMarker), "{}\n");
-        try
-        {
-            var (pub, priv) = UpdateSyntheticQa.GenerateEphemeralKeyPair();
-            UpdateSyntheticQa.WriteInjectedPublicKey(qaRoot, pub);
-            var manifest = new UpdateManifest
-            {
-                Schema = 1,
-                AppId = _paths.Identity.AppId,
-                Platform = "win32",
-                Arch = "x64",
-                Version = "0.1.1",
-                Size = 4,
-                Sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-                Urls = new List<string> { "http://127.0.0.1:9/nope" }
-            };
-            var signed = UpdateSyntheticQa.SignManifest(manifest, priv);
-            try
-            {
-                UpdateVerifier.Verify(signed, manifest.AppId, manifest.Platform, manifest.Arch);
-                list.Add(new("update_wrong_key_expected_fail", false, "should have thrown"));
-            }
-            catch
-            {
-                list.Add(new("update_wrong_key_expected_fail", true, ""));
-            }
-            var target = Path.Combine(qaRoot, "app-0.1.0");
-            var incoming = Path.Combine(qaRoot, "app-0.1.1");
-            var backup = Path.Combine(qaRoot, "app-backup");
-            Directory.CreateDirectory(target);
-            File.WriteAllText(Path.Combine(target, "version.txt"), "0.1.0\n");
-            File.WriteAllText(Path.Combine(target, "cookie.txt"), "fakecookie=1\n");
-            Directory.CreateDirectory(incoming);
-            var id011 = new AppIdentity
-            {
-                AppId = _paths.Identity.AppId, BundleId = _paths.Identity.BundleId, DisplayName = _paths.Identity.DisplayName,
-                InternalName = _paths.Identity.InternalName, Version = "0.1.1", ProtocolVersion = _paths.Identity.ProtocolVersion,
-                MinimumMacOS = _paths.Identity.MinimumMacOS, DataDirName = _paths.Identity.DataDirName,
-                ElectronDataDirName = _paths.Identity.ElectronDataDirName, CandidateRootMarker = _paths.Identity.CandidateRootMarker
-            };
-            File.WriteAllText(Path.Combine(incoming, "app-identity.json"), JsonSerializer.Serialize(id011));
-            File.WriteAllText(Path.Combine(incoming, "version.txt"), "0.1.1\n");
-            File.WriteAllText(Path.Combine(incoming, "cookie.txt"), "fakecookie=1\n");
-            var handshake = new UpdateShutdownHandshake
-            {
-                Nonce = "qa-nonce",
-                Owner = Environment.UserName,
-                Pid = Environment.ProcessId,
-                StartedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                ReceiptPath = Path.Combine(qaRoot, "shutdown-receipt.json")
-            };
-            var qaPaths = new DataPaths(qaRoot, _paths.Identity);
-            ShutdownReceiptWriter.Write(qaPaths, handshake.Nonce);
-            var plan = NativeUpdatePipeline.BuildPlan(qaPaths, target, incoming, backup, "0.1.1", handshake);
-            UpdateNativeInstaller.WaitForShutdown(plan);
-            NativeUpdatePipeline.InstallUnderLock(plan, Path.Combine(qaRoot, "install.token"), Path.Combine(qaRoot, "ready.json"));
-            var preserved = File.ReadAllText(Path.Combine(target, "cookie.txt")).Contains("fakecookie");
-            list.Add(new("update_install_preserves_files", preserved, target));
-            var bad = NativeUpdatePipeline.BuildPlan(qaPaths, target, incoming + "-missing", backup + "2", "0.1.2", handshake);
-            try
-            {
-                NativeUpdatePipeline.RollbackWithErrors(bad, Path.Combine(qaRoot, "rollback.err"));
-                list.Add(new("update_rollback_path", true, ""));
-            }
-            catch (Exception ex)
-            {
-                list.Add(new("update_rollback_path", false, ex.Message));
-            }
-        }
-        finally
-        {
-            await Task.Yield();
-        }
-        return list;
     }
 
     private async Task WriteManifestAsync(List<SelfTestCase> results, int exitCode)

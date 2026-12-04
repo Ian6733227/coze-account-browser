@@ -300,7 +300,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
     @objc private func openHelp() {
         helpController = HelpWindowController()
+        setBusy(true)
+        defer { setBusy(false) }
         helpController?.showWindow(nil)
+        if let help = helpController?.window { NSApp.runModal(for: help) }
     }
 
     @objc private func openTutorial() { HelpWindowController().showTutorial() }

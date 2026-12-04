@@ -15,6 +15,7 @@ final class AppRuntime: BrowserControlState {
     let fixtureOrigin: URL?
     private var sessions: [UUID: AccountSession] = [:]
     private var refreshTimer: Timer?
+    private var profileTimer: Timer?
     private var refreshCoalesceWorkItem: DispatchWorkItem?
     private var refreshInFlight = false
     weak var windowController: MainWindowController?
@@ -45,6 +46,12 @@ final class AppRuntime: BrowserControlState {
         }
         bootstrapAllAccounts()
         scheduleRefreshTimer()
+        profileTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            guard let self, !self.isBusy else { return }
+            for id in self.sessions.keys {
+                self.syncProfile(for: id, automatic: true) { _ in }
+            }
+        }
     }
 
     func bootstrapAllAccounts() {
@@ -93,7 +100,7 @@ final class AppRuntime: BrowserControlState {
             self?.windowController?.reloadChrome()
         }
         session.onReady = { [weak self] in
-            self?.syncProfile(for: account.id) { _ in }
+            self?.syncProfile(for: account.id, automatic: true) { _ in }
         }
         sessions[account.id] = session
         return session
@@ -186,7 +193,7 @@ final class AppRuntime: BrowserControlState {
         guard !isBusy, !refreshInFlight else { return }
         refreshCoalesceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
+            guard let self, !self.isBusy else { return }
             self.refreshInFlight = true
             defer { self.refreshInFlight = false }
             for (id, session) in self.sessions where !self.store.isPaused(id) && session.isRunning {
@@ -206,9 +213,10 @@ final class AppRuntime: BrowserControlState {
     }
 
     func prepareQuit(nonce: String?) throws {
-        refreshTimer?.invalidate()
         try persistWebState()
         if let nonce { try ShutdownReceiptWriter.write(paths: paths, nonce: nonce) }
+        refreshTimer?.invalidate()
+        profileTimer?.invalidate()
         for session in sessions.values { session.teardown() }
     }
 
@@ -252,8 +260,11 @@ final class AppRuntime: BrowserControlState {
         }
     }
 
-    func syncProfile(for accountId: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
+    func syncProfile(for accountId: UUID, automatic: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
         guard let account = try? store.get(accountId), let session = sessions[accountId] else { completion(.failure(StoreError.notFound)); return }
+        if automatic && (isBusy || account.archived || !session.isRunning || (!account.useProfileName && account.avatarMode != "sync")) {
+            completion(.success(())); return
+        }
         let platform = account.platform ?? "coze"
         session.syncProfile(platform: platform, synthetic: synthetic) { [weak self, weak session] name, avatarURL in
             guard let self, let session, self.sessions[accountId] === session,
@@ -261,12 +272,14 @@ final class AppRuntime: BrowserControlState {
             let save: (String?) -> Void = { [weak self, weak session] avatar in
                 guard let self, let session, self.sessions[accountId] === session,
                       let latest = try? self.store.get(accountId) else { completion(.success(())); return }
+                let value = avatar ?? latest.profile.avatar
+                guard latest.profile.name != name || latest.profile.avatar != value else { completion(.success(())); return }
                 do {
-                    try self.store.profile(id: accountId, name: name, avatar: avatar ?? latest.profile.avatar)
+                    try self.store.profile(id: accountId, name: name, avatar: value)
                     self.windowController?.reloadChrome(); completion(.success(()))
                 } catch { completion(.failure(error)) }
             }
-            guard current.avatarMode != "custom", let text = avatarURL, let url = URL(string: text), !self.synthetic else { save(nil); return }
+            guard current.avatarMode == "sync", let text = avatarURL, let url = URL(string: text), !self.synthetic else { save(nil); return }
             let fetch = AvatarFetch(platform: platform)
             fetch.start(url: url) { avatar in save(avatar) }
         }

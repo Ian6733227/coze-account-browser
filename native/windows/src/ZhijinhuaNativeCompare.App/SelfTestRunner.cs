@@ -35,9 +35,14 @@ internal sealed class SelfTestRunner
                 results.Add(await PipeCaseAsync("cli_status_while_busy", "status", null, expectOk: true));
             } finally { _form.SetBusy(false); }
             results.Add(new("help_resource", File.Exists(Path.Combine(AppContext.BaseDirectory, "Resources", "help", "index.html")), ""));
-            results.Add(new("bench_qa_json", !_form.QaBenchStatusJson().Contains("\"qaOnly\":false"), _form.QaBenchStatusJson()));
+            using var diagnostics = JsonDocument.Parse(_form.QaBenchStatusJson());
+            var processes = diagnostics.RootElement.GetProperty("processes");
+            results.Add(new("webview2_process_attribution", processes.ValueKind == JsonValueKind.Array &&
+                processes.EnumerateArray().Any(item => item.GetProperty("pid").GetInt32() > 0 &&
+                    item.GetProperty("kind").GetString() == "Browser"), "the test profile's actual WebView2 process list"));
             results.AddRange(await CheckPackagedCliAsync());
-            results.Add(new("five_platform_profile_readers", ready && await _form.VerifyProfileReadersAsync(), "nickname readers exercised against local fixtures"));
+            results.Add(new("five_platform_automatic_profile_readers", ready && await _form.VerifyProfileReadersAsync(),
+                "nickname was populated by startup and timer callbacks against local fixtures"));
             if (_launch.SelfTestPhase == 1)
             {
                 await _form.SeedColdRestartAsync();
@@ -62,6 +67,8 @@ internal sealed class SelfTestRunner
                 var lifecycle = await _form.VerifyPauseAndClearAsync();
                 results.Add(new("pause_releases_view_and_reopens_saved_data", lifecycle.Pause, "temporary WebView2 profile"));
                 results.Add(new("clear_affects_only_target_store", lifecycle.Clear, "temporary WebView2 profile"));
+                results.Add(new("refresh_all_open_pages", await _form.VerifyRefreshAllAsync(),
+                    "all open primary fixture documents show a new navigation time origin"));
             }
         }
         var code = results.Any(r => !r.Ok) ? 11 : 0;

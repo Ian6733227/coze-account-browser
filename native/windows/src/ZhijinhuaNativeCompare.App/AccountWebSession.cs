@@ -50,6 +50,7 @@ internal sealed class AccountWebSession
     private string _colorScheme = "light";
     private Control? _host;
     public AccountQaMetrics Qa { get; } = new();
+    public Action? OnPageReady { get; set; }
     public Action<Keys>? OnShortcut { get; set; }
     public Func<Keys, bool>? RecognizesShortcut { get; set; }
 
@@ -189,6 +190,8 @@ internal sealed class AccountWebSession
             else
             {
                 entry.PageReady = true;
+                if (view == ActiveView) OnPageReady?.Invoke();
+                if (!_synthetic) return;
                 Qa.LastNavigationAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 try
                 {

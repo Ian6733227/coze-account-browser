@@ -98,6 +98,7 @@ import NativeCompareCore
         if restartProbe {
             try await exercisePopup(accounts[0])
             try await exercisePauseAndClear(accounts[0], unaffected: accounts[1])
+            try await exerciseRefreshAll(accounts)
         }
     }
 
@@ -105,15 +106,12 @@ import NativeCompareCore
         for account in accounts {
             let platform = account.platform ?? "coze"
             let expected = "合成昵称-" + platform
-            for _ in 0..<10 {
+            for _ in 0..<60 {
                 if (try runtime.store.get(account.id)).profile.name == expected { break }
-                await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
-                    runtime.syncProfile(for: account.id) { _ in resume.resume() }
-                }
                 try await Task.sleep(nanoseconds: 100_000_000)
             }
             record("profile_reader_" + platform, (try runtime.store.get(account.id)).profile.name == expected,
-                   "existing platform reader used the local fixture, without credentials")
+                   "automatic page-ready callback used the platform reader against the local fixture")
         }
     }
 
@@ -171,6 +169,31 @@ import NativeCompareCore
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         throw NSError(domain: "Harness", code: 9)
+    }
+
+    private func exerciseRefreshAll(_ accounts: [AccountRecord]) async throws {
+        var original: [UUID: Double] = [:]
+        for account in accounts {
+            guard let session = runtime.sessionById(account.id), !session.isLoading,
+                  let origin = try await js(session, "performance.timeOrigin") as? Double else {
+                record("refresh_all_open_pages", false, "fixture was not ready for refresh")
+                return
+            }
+            original[account.id] = origin
+        }
+        runtime.refreshAllOpenPages()
+        let deadline = ProcessInfo.processInfo.systemUptime + 12
+        var pending = Set(original.keys)
+        while !pending.isEmpty && ProcessInfo.processInfo.systemUptime < deadline {
+            for id in Array(pending) {
+                guard let session = runtime.sessionById(id), !session.isLoading,
+                      let origin = (try? await js(session, "performance.timeOrigin")) as? Double,
+                      origin != original[id] else { continue }
+                pending.remove(id)
+            }
+            if !pending.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
+        }
+        record("refresh_all_open_pages", pending.isEmpty, "\(original.count - pending.count)/\(original.count) fixture documents reloaded")
     }
 
     private func executable(_ args: [String]) async throws -> (Int32, [String: Any]) {

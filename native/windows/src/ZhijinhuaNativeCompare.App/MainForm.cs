@@ -241,6 +241,7 @@ internal sealed class MainForm : Form
         s = new AccountWebSession(account.Id, account.Platform ?? "coze", _environment!, _launch.Synthetic, FixtureOrigin, _fileChooser, this);
         s.AttachHost(_webHost);
         s.OnShortcut = HandleShortcut; s.RecognizesShortcut = RecognizesShortcut;
+        s.OnPageReady = () => { if (!_busy) _ = SyncProfileOnceAsync(account.Id, automatic: true); };
         s.SetPreferredColorScheme(_config.Themes[_store.Ui.Theme].Scheme);
         _sessions[account.Id] = s;
         return s;
@@ -470,14 +471,48 @@ internal sealed class MainForm : Form
 
     internal async Task<bool> VerifyProfileReadersAsync() {
         if (!_launch.SelfTest) return false;
-        var platforms = new HashSet<string>();
-        foreach (var account in _store.Accounts) {
-            var platform = account.Platform ?? "coze";
-            await SyncProfileOnceAsync(account.Id);
-            if (_store.Get(account.Id).Profile.Name != "合成昵称-" + platform) return false;
-            platforms.Add(platform);
+        var accounts = _store.Accounts.Where(a => !a.Archived && !_store.IsPaused(a.Id)).ToList();
+        var platforms = accounts.Select(a => a.Platform ?? "coze").ToHashSet();
+        if (!platforms.SetEquals(_config.Platforms.Keys)) return false;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        try {
+            while (!accounts.All(a => _store.Get(a.Id).Profile.Name == "合成昵称-" + (a.Platform ?? "coze")))
+                await Task.Delay(100, timeout.Token);
+        } catch (OperationCanceledException) {
+            return false;
         }
-        return platforms.SetEquals(_config.Platforms.Keys);
+        return true;
+    }
+
+    internal async Task<bool> VerifyRefreshAllAsync()
+    {
+        if (!_launch.SelfTest) return false;
+        var origins = new Dictionary<Guid, string>();
+        foreach (var (id, session) in _sessions)
+        {
+            if (!session.IsRunning) continue;
+            if (!session.IsPageReady || session.ActiveView?.CoreWebView2 is not { } view) return false;
+            origins[id] = await view.ExecuteScriptAsync("performance.timeOrigin");
+        }
+        if (origins.Count < 2 || origins.Values.Contains("null")) return false;
+        RefreshAllOpen();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        try
+        {
+            while (origins.Count > 0)
+            {
+                foreach (var (id, before) in origins.ToArray())
+                {
+                    var session = _sessions[id];
+                    if (!session.IsPageReady || session.ActiveView?.CoreWebView2 is not { } view) continue;
+                    var after = await view.ExecuteScriptAsync("performance.timeOrigin").WaitAsync(timeout.Token);
+                    if (after != "null" && after != before) origins.Remove(id);
+                }
+                if (origins.Count > 0) await Task.Delay(100, timeout.Token);
+            }
+            return true;
+        }
+        catch (OperationCanceledException) { return false; }
     }
 
     internal async Task<bool> VerifyPopupPreservesOpenerAsync() {
@@ -546,19 +581,8 @@ internal sealed class MainForm : Form
     public string QaBenchStatusJson()
     {
         var metrics = _sessions.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value.Qa);
-        List<object>? processes = null;
-        try
-        {
-            var t = typeof(CoreWebView2Environment).GetMethod("GetProcessInfos", Type.EmptyTypes);
-            if (t?.Invoke(null, null) is System.Collections.IEnumerable infos)
-                processes = infos.Cast<object>().Select(p =>
-                {
-                    var pid = p.GetType().GetProperty("ProcessId")?.GetValue(p);
-                    var kind = p.GetType().GetProperty("Kind")?.GetValue(p)?.ToString();
-                    return (object)new { ProcessId = pid, kind };
-                }).ToList();
-        }
-        catch { /* optional */ }
+        var processes = _environment?.GetProcessInfos()
+            .Select(info => new { pid = info.ProcessId, kind = info.Kind.ToString() }).ToArray();
         return JsonSerializer.Serialize(new { qaOnly = true, processes, accounts = metrics });
     }
 
@@ -592,25 +616,12 @@ internal sealed class MainForm : Form
         _profileTimer = new System.Windows.Forms.Timer { Interval = 20_000 };
         _profileTimer.Tick += async (_, _) =>
         {
-            if (_busy || !_launch.Synthetic || _fixture == null) return;
+            if (_busy) return;
             foreach (var account in _store.OrderedAccounts().Where(a => !a.Archived))
             {
-                if (!_sessions.TryGetValue(account.Id, out var session)) continue;
-                if (!account.UseProfileName && account.AvatarMode != "sync") continue;
-                var platform = account.Platform ?? "coze";
-                var script = _config.ProfileScripts.GetValueOrDefault(platform, "document.title");
-                try
-                {
-                    var view = session.ActiveView;
-                    if (view?.CoreWebView2 == null) continue;
-                    var name = await view.CoreWebView2.ExecuteScriptAsync(
-                        $"(function(){{var el=document.querySelector('#profile-name');return el?el.textContent:'';}})()");
-                    var clean = name.Trim('"');
-                    if (!string.IsNullOrWhiteSpace(clean)) _store.Profile(account.Id, clean, "");
-                }
-                catch { /* partial sync ok */ }
+                if (_busy) break;
+                await SyncProfileOnceAsync(account.Id, automatic: true);
             }
-            ReloadSidebar();
         };
         _profileTimer.Start();
     }
@@ -749,26 +760,33 @@ internal sealed class MainForm : Form
     }
 
     private readonly HashSet<Guid> _profileSyncInFlight = new();
-    private async Task SyncProfileOnceAsync(Guid id)
+    private async Task SyncProfileOnceAsync(Guid id, bool automatic = false)
     {
         if (!_profileSyncInFlight.Add(id)) return;
         try
         {
             var account = _store.Get(id);
             var platform = account.Platform ?? "coze";
-            if (!_sessions.TryGetValue(id, out var session) || !_config.ProfileScripts.TryGetValue(platform, out var script)) return;
+            if (account.Archived || (automatic && !account.UseProfileName && account.AvatarMode != "sync") ||
+                !_sessions.TryGetValue(id, out var session) || !session.IsRunning ||
+                !_config.ProfileScripts.TryGetValue(platform, out var script)) return;
+            var view = session.ActiveView;
+            if (view == null) return;
             if (!_launch.Synthetic) {
-                var location = session.ActiveView?.Source;
+                var location = view.Source;
                 var home = new Uri(_config.Platforms[platform].Home);
                 if (location == null || location.Scheme != "https" || !location.IsDefaultPort || location.Host != home.Host) return;
             }
             // Fixed per-platform readers only; this is not an arbitrary JavaScript IPC API.
             var result = await session.ReadProfileAsync(script);
-            if (result == null) return;
+            if (result == null || _busy || view != session.ActiveView || view.IsDisposed) return;
             var current = _store.Get(id);
             var avatar = current.Profile.Avatar;
-            if (!_launch.Synthetic && current.AvatarMode != "custom")
+            if (!_launch.Synthetic && current.AvatarMode == "sync")
                 avatar = await AvatarImageHelper.FetchApprovedAsync(result.Value.Avatar, platform) ?? avatar;
+            if (_busy || view != session.ActiveView || view.IsDisposed) return;
+            current = _store.Get(id);
+            if (current.Profile.Name == result.Value.Name && current.Profile.Avatar == avatar) return;
             _store.Profile(id, result.Value.Name, avatar);
             ReloadSidebar();
         }

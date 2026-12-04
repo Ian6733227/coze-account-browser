@@ -131,8 +131,16 @@ public static class CandidateRootGuard
     public static void Validate(string root, AppIdentity identity)
     {
         var electron = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), identity.ElectronDataDirName);
-        if (Path.GetFullPath(root).Equals(Path.GetFullPath(electron), StringComparison.OrdinalIgnoreCase))
+        var full = Path.GetFullPath(root);
+        var electronFull = Path.GetFullPath(electron);
+        if (full.Equals(electronFull, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("不能使用 Electron 默认资料目录。");
+        if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+        {
+            var target = Path.GetFullPath(Path.Combine(root));
+            if (target.Equals(electronFull, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("资料目录不能指向 Electron 目录。");
+        }
     }
 }
 
@@ -160,6 +168,20 @@ public sealed class AccountRecord
     public string DisplayName => UseProfileName && !string.IsNullOrWhiteSpace(Profile.Name) ? Profile.Name : Name;
 }
 
+public sealed class TabResumeState
+{
+    public string TabId { get; set; } = "";
+    public string Url { get; set; } = "";
+    public bool Primary { get; set; }
+}
+
+public sealed class AccountWebResume
+{
+    public Guid AccountId { get; set; }
+    public List<TabResumeState> Tabs { get; set; } = new();
+    public string? ActiveTabId { get; set; }
+}
+
 public sealed class UIState
 {
     public bool SidebarCollapsed { get; set; }
@@ -168,6 +190,9 @@ public sealed class UIState
     public string PlatformView { get; set; } = "all";
     public string Theme { get; set; } = "classic";
     public int RefreshMinutes { get; set; }
+    public bool ShowArchived { get; set; }
+    public List<Guid> PausedAccountIds { get; set; } = new();
+    public List<AccountWebResume> WebResume { get; set; } = new();
 }
 
 public sealed class ResumePointer
@@ -245,6 +270,56 @@ public sealed class AccountStore
     public void SetSidebarCollapsed(bool value) { Ui.SidebarCollapsed = value; PersistUi(); }
     public void SetTheme(string theme) { if (_config.KnownTheme(theme)) { Ui.Theme = theme; PersistUi(); } }
     public void SetRefreshMinutes(int minutes) { if (new[] { 0, 15, 30, 60, 1440 }.Contains(minutes)) { Ui.RefreshMinutes = minutes; PersistUi(); } }
+    public void SetPlatformView(string view) { if (view == "all" || _config.KnownPlatform(view)) { Ui.PlatformView = view; PersistUi(); } }
+    public void SetShowArchived(bool value) { Ui.ShowArchived = value; PersistUi(); }
+    public bool IsPaused(Guid id) => Ui.PausedAccountIds.Contains(id);
+    public void SetPaused(Guid id, bool paused)
+    {
+        Get(id);
+        if (paused) { if (!Ui.PausedAccountIds.Contains(id)) Ui.PausedAccountIds.Add(id); }
+        else Ui.PausedAccountIds.RemoveAll(x => x == id);
+        PersistUi();
+    }
+    public void SaveWebResume(List<AccountWebResume> states) { Ui.WebResume = states; PersistUi(); }
+    public void ToggleArchive(Guid id) { Get(id); var a = Accounts.First(x => x.Id == id); a.Archived = !a.Archived; Save(Accounts); }
+    public AccountRecord Add(string name, string note, bool useProfileName, string platform)
+    {
+        if (!_config.KnownPlatform(platform)) throw new InvalidOperationException("平台无效");
+        var record = new AccountRecord { Id = Guid.NewGuid(), Name = name, Note = note, UseProfileName = useProfileName, Platform = platform == "coze" ? null : platform };
+        var list = new List<AccountRecord>(Accounts) { record };
+        Save(list);
+        return record;
+    }
+    public void Edit(Guid id, string name, string note, bool useProfileName, string? avatarMode, string? customAvatar)
+    {
+        Get(id);
+        Accounts = Accounts.Select(a => a.Id == id ? new AccountRecord
+        {
+            Id = a.Id, Platform = a.Platform, Name = name, Note = note, UseProfileName = useProfileName,
+            Archived = a.Archived, AvatarMode = avatarMode ?? a.AvatarMode, CustomAvatar = customAvatar ?? a.CustomAvatar,
+            Profile = a.Profile, ProfileNamePreference = a.ProfileNamePreference
+        } : a).ToList();
+        Save(Accounts);
+    }
+    public void Profile(Guid id, string name, string avatar)
+    {
+        Get(id);
+        Accounts = Accounts.Select(a => a.Id == id ? new AccountRecord
+        {
+            Id = a.Id, Platform = a.Platform, Name = a.Name, Note = a.Note, Archived = a.Archived,
+            UseProfileName = a.UseProfileName, AvatarMode = a.AvatarMode, CustomAvatar = a.CustomAvatar,
+            Profile = new ProfileSnapshot { Name = name, Avatar = avatar, SyncedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
+            ProfileNamePreference = a.ProfileNamePreference
+        } : a).ToList();
+        Save(Accounts);
+    }
+    public void SetResume(Guid accountId, string? url)
+    {
+        var account = Get(accountId);
+        var homes = _config.Platforms.ToDictionary(p => p.Key, p => p.Value.Home);
+        Ui.Resume = new ResumePointer { AccountId = accountId, Url = url == null ? null : URLPolicy.SafeResumeURL(url, account.Platform ?? "coze", homes) };
+        PersistUi();
+    }
 
     public (Guid accountId, string? url)? StartupSelection()
     {
@@ -271,6 +346,8 @@ public sealed class AccountStore
         if (!_config.KnownPlatform(ui.PlatformView) && ui.PlatformView != "all") ui.PlatformView = "all";
         if (!new[] { 0, 15, 30, 60, 1440 }.Contains(ui.RefreshMinutes)) ui.RefreshMinutes = 0;
         if (ui.Resume != null && !ids.Contains(ui.Resume.AccountId)) ui.Resume = null;
+        ui.PausedAccountIds = ui.PausedAccountIds.Where(ids.Contains).ToList();
+        ui.WebResume = ui.WebResume.Where(w => ids.Contains(w.AccountId)).ToList();
         return ui;
     }
 

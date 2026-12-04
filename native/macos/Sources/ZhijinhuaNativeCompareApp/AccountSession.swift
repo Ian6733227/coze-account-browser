@@ -17,6 +17,10 @@ final class AccountTab {
 final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let accountId: UUID
     let platform: String
+    private let paths: DataPaths
+    var onChange: (() -> Void)?
+    var onReady: (() -> Void)?
+    private var profileSyncInFlight = false
     private let dataStore: WKWebsiteDataStore
     private var tabs: [AccountTab] = []
     private(set) var activeTabId: String?
@@ -33,6 +37,7 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
 
     init(accountId: UUID, platform: String, paths: DataPaths, config: SharedConfig, syntheticBase: URL?) {
         self.accountId = accountId
+        self.paths = paths
         self.platform = platform
         self.config = config
         self.syntheticBase = syntheticBase
@@ -64,9 +69,9 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     func restoreTabs(from saved: AccountWebResume, baseResolver: () -> URL) {
         guard tabs.isEmpty else { return }
         for state in saved.tabs {
-            let tab = makeTab(primary: state.primary, platform: platform)
+            let tab = makeTab(primary: state.primary, platform: platform, id: state.tabId)
             tabs.append(tab)
-            let url = URL(string: state.url) ?? baseResolver()
+            let url = syntheticBase != nil ? baseResolver() : (URLPolicy.safeResumeURL(state.url, platform: platform).flatMap(URL.init(string:)) ?? baseResolver())
             tab.webView.load(URLRequest(url: url))
         }
         activeTabId = saved.activeTabId ?? tabs.first?.id
@@ -76,7 +81,7 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     func exportResume(accountId: UUID) -> AccountWebResume {
         AccountWebResume(
             accountId: accountId,
-            tabs: tabs.map { TabResumeState(tabId: $0.id, url: $0.webView.url?.absoluteString ?? "", primary: $0.primary) },
+            tabs: tabs.map { TabResumeState(tabId: $0.id, url: $0.webView.url.flatMap { URLPolicy.safeResumeURL($0.absoluteString, platform: platform) } ?? "", primary: $0.primary) },
             activeTabId: activeTabId
         )
     }
@@ -149,6 +154,7 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     func teardown() {
         for tab in tabs { tab.webView.stopLoading(); tab.webView.removeFromSuperview() }
         tabs.removeAll()
+        activeTabId = nil
     }
 
     func applyZoom(_ factor: CGFloat) {
@@ -160,24 +166,41 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     func reload() { currentWebView()?.reload() }
 
     func syncProfile(platform: String, synthetic: Bool, completion: @escaping (String?, String?) -> Void) {
-        guard let webView = currentWebView() else { completion(nil, nil); return }
-        if synthetic, let base = syntheticBase {
-            let profileURL = base.appendingPathComponent("/fixture/profile/\(platform)")
-            webView.load(URLRequest(url: profileURL))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                completion("合成昵称-\(platform)", base.appendingPathComponent("/fixture/avatar.png").absoluteString)
-            }
-            return
-        }
-        guard let script = config.profileScripts[platform] else { completion(nil, nil); return }
-        webView.evaluateJavaScript(script) { result, _ in
-            if let dict = result as? [String: Any] {
-                completion(dict["name"] as? String, dict["avatarURL"] as? String)
+        guard !profileSyncInFlight, let webView = currentWebView(), !webView.isLoading,
+              let script = config.profileScripts[platform] else { completion(nil, nil); return }
+        profileSyncInFlight = true
+        webView.callAsyncJavaScript("return await (" + script + ");", arguments: [:], in: nil, in: .page) { [weak self] result in
+            self?.profileSyncInFlight = false
+            if case .success(let value) = result, let profile = value as? [String: Any] {
+                completion(profile["name"] as? String, profile["avatarURL"] as? String)
             } else { completion(nil, nil) }
         }
     }
 
-    private func makeTab(primary: Bool, platform: String) -> AccountTab {
+    func selectTab(at index: Int) {
+        guard tabs.indices.contains(index) else { return }
+        activeTabId = tabs[index].id; layoutTabs(); onChange?()
+    }
+    func navigateCurrent(to url: URL) {
+        if let web = currentWebView() { web.load(URLRequest(url: url)) }
+        else { ensurePrimaryLoaded(url: url.absoluteString, platform: platform) }
+    }
+    func applyPreferredAppearance(_ dark: Bool) {
+        for tab in tabs { tab.webView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua) }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        lastError = nil
+        onChange?()
+        if webView === currentWebView() { onReady?() }
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        lastError = error.localizedDescription; onChange?()
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        lastError = "网页进程已退出，请重新打开。"; onChange?()
+    }
+
+    private func makeTab(primary: Bool, platform: String, id: String = UUID().uuidString) -> AccountTab {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -185,7 +208,7 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         webView.navigationDelegate = self
         webView.uiDelegate = self
         if #available(macOS 11.3, *) { webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = true }
-        let tab = AccountTab(id: UUID().uuidString, webView: webView, primary: primary)
+        let tab = AccountTab(id: id, webView: webView, primary: primary)
         return tab
     }
 
@@ -209,7 +232,7 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if let url = navigationAction.request.url {
-            if syntheticBase != nil, url.host != "127.0.0.1" && url.host != "localhost" {
+            if let base = syntheticBase, (url.scheme != base.scheme || url.host != base.host || url.port != base.port) {
                 decisionHandler(.cancel)
                 return
             }
@@ -218,7 +241,7 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
                 return
             }
         }
-        decisionHandler(.allow)
+        decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow)
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -230,14 +253,15 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         tabs.append(tab)
         activeTabId = tab.id
         if let host = hostContainer { host.addSubview(popup); layoutTabs(visibleAccount: true) }
+        onChange?()
         return popup
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
-        if syntheticBase != nil, let fixture = syntheticBase?.appendingPathComponent("/fixture/sample-upload.bin") {
-            try? Data("fixture".utf8).write(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sample-upload.bin"))
-            let temp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sample-upload.bin")
-            completionHandler([temp])
+        if syntheticBase != nil {
+            let path = paths.root.appendingPathComponent("qa-upload-\(UUID().uuidString).txt")
+            do { try Data("fixture-upload".utf8).write(to: path, options: .withoutOverwriting); completionHandler([path]) }
+            catch { lastError = error.localizedDescription; completionHandler(nil) }
             return
         }
         let panel = NSOpenPanel()
@@ -254,7 +278,12 @@ final class AccountSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
-        let dest = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(suggestedFilename)
-        completionHandler(dest)
+        if syntheticBase != nil {
+            completionHandler(paths.root.appendingPathComponent("qa-download-\(UUID().uuidString).bin"))
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = URL(fileURLWithPath: suggestedFilename).lastPathComponent
+        panel.begin { result in completionHandler(result == .OK ? panel.url : nil) }
     }
 }

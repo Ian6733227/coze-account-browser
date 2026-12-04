@@ -5,7 +5,7 @@ import NativeCompareCore
 
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let runtime: AppRuntime
-    private let sidebar = NSTableView(frame: .zero)
+    private let sidebar = AccountTableView(frame: .zero)
     private let scroll = NSScrollView()
     private let webHost = NSView()
     private let tabStrip = NSSegmentedControl()
@@ -13,6 +13,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var shield: ModalShieldView?
     private var sidebarWidthConstraint: NSLayoutConstraint!
     private var helpController: HelpWindowController?
+    private var renderingSelection = false
 
     init(runtime: AppRuntime) {
         self.runtime = runtime
@@ -29,6 +30,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         applyTheme()
         reloadChrome()
         layoutWebArea()
+        installApplicationMenu()
     }
 
     @available(*, unavailable)
@@ -46,21 +48,37 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             root.topAnchor.constraint(equalTo: content.topAnchor),
             root.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
-        let toolbar = makeToolbar()
         let body = NSStackView()
         body.orientation = .horizontal
-        body.translatesAutoresizingMaskIntoConstraints = false
+        body.alignment = .top
+        body.spacing = 0
+        let left = NSStackView()
+        left.orientation = .vertical
+        left.spacing = 8
+        left.alignment = .leading
+        left.translatesAutoresizingMaskIntoConstraints = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
         scroll.documentView = sidebar
         sidebar.headerView = nil
+        sidebar.rowHeight = 64
+        sidebar.allowsEmptySelection = true
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("account"))
+        column.resizingMask = .autoresizingMask
+        sidebar.addTableColumn(column)
+        sidebar.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         sidebar.delegate = self
         sidebar.dataSource = self
         sidebar.doubleAction = #selector(doubleClickAccount)
         sidebar.target = self
-        sidebarWidthConstraint = scroll.widthAnchor.constraint(equalToConstant: runtime.sidebarCollapsed ? 72 : 260)
+        sidebar.contextMenu = { [weak self] event in
+            guard let self else { return nil }
+            return self.tableView(self.sidebar, menuFor: event)
+        }
+        sidebarWidthConstraint = left.widthAnchor.constraint(equalToConstant: runtime.sidebarCollapsed ? 76 : 260)
         let right = NSStackView()
         right.orientation = .vertical
+        right.spacing = 0
         tabStrip.segmentCount = 0
         tabStrip.target = self
         tabStrip.action = #selector(tabChanged)
@@ -69,60 +87,65 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         right.addArrangedSubview(tabStrip)
         right.addArrangedSubview(webHost)
         footer.orientation = .horizontal
-        footer.spacing = 8
-        let refresh = NSButton(title: "刷新", target: self, action: #selector(refreshAll))
-        let more = NSButton(title: "更多", target: self, action: #selector(moreMenu(_:)))
+        footer.spacing = 4
+        let refresh = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "全部刷新")!, target: self, action: #selector(refreshAll))
+        refresh.toolTip = "刷新所有正在运行的账号网页"
+        let more = NSButton(image: NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "更多")!, target: self, action: #selector(moreMenu(_:)))
         footer.addArrangedSubview(refresh)
         footer.addArrangedSubview(more)
-        body.addArrangedSubview(scroll)
+        left.addArrangedSubview(makeToolbar())
+        left.addArrangedSubview(scroll)
+        left.addArrangedSubview(footer)
+        body.addArrangedSubview(left)
         body.addArrangedSubview(right)
-        root.addArrangedSubview(toolbar)
         root.addArrangedSubview(body)
-        root.addArrangedSubview(footer)
-        NSLayoutConstraint.activate([sidebarWidthConstraint, webHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 400)])
+        NSLayoutConstraint.activate([
+            sidebarWidthConstraint,
+            body.widthAnchor.constraint(equalTo: root.widthAnchor),
+            body.heightAnchor.constraint(equalTo: root.heightAnchor),
+            left.heightAnchor.constraint(equalTo: body.heightAnchor),
+            right.heightAnchor.constraint(equalTo: body.heightAnchor),
+            scroll.widthAnchor.constraint(equalTo: left.widthAnchor),
+            webHost.widthAnchor.constraint(equalTo: right.widthAnchor),
+            webHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 400)
+        ])
         runtime.attachAllWebViews(to: webHost)
     }
 
     private func makeToolbar() -> NSView {
         let bar = NSStackView()
-        bar.orientation = .horizontal
-        bar.spacing = 8
+        bar.orientation = .vertical
+        bar.alignment = .leading
+        bar.spacing = 4
         let platform = NSPopUpButton()
-        platform.addItem(withTitle: "全部")
+        platform.addItem(withTitle: "全部平台")
         platform.item(at: 0)?.representedObject = "all"
         for (id, def) in runtime.config.platforms.sorted(by: { $0.key < $1.key }) {
             platform.addItem(withTitle: def.label)
             platform.lastItem?.representedObject = id
         }
-        platform.target = self
-        platform.action = #selector(platformChanged(_:))
-        let add = NSButton(title: "添加", target: self, action: #selector(addAccount))
-        let hidden = NSButton(title: "显示隐藏", target: self, action: #selector(toggleHidden))
-        hidden.setButtonType(.switch)
-        hidden.state = runtime.store.ui.showArchived ? .on : .off
-        let theme = NSPopUpButton()
-        for (id, t) in runtime.config.themes.sorted(by: { $0.key < $1.key }) {
-            theme.addItem(withTitle: t.label)
-            theme.lastItem?.representedObject = id
+        if let selected = platform.itemArray.first(where: { $0.representedObject as? String == runtime.store.ui.platformView }) {
+            platform.select(selected)
         }
-        theme.target = self
-        theme.action = #selector(themeChanged(_:))
-        let refreshTimer = NSPopUpButton()
-        [(0, "自动刷新：关"), (15, "15分"), (30, "30分"), (60, "60分"), (1440, "24时")].forEach {
-            refreshTimer.addItem(withTitle: $0.1)
-            refreshTimer.lastItem?.representedObject = $0.0
-        }
-        refreshTimer.target = self
-        refreshTimer.action = #selector(refreshTimerChanged(_:))
+        platform.target = self; platform.action = #selector(platformChanged(_:))
+        let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "添加账号")!, target: self, action: #selector(addAccount))
+        let collapse = NSButton(image: NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "收起或展开账号栏")!, target: self, action: #selector(toggleSidebar))
         bar.addArrangedSubview(platform)
-        bar.addArrangedSubview(add)
-        bar.addArrangedSubview(hidden)
-        bar.addArrangedSubview(theme)
-        bar.addArrangedSubview(refreshTimer)
+        let buttons = NSStackView(views: [add, collapse]); buttons.spacing = 4
+        bar.addArrangedSubview(buttons)
         return bar
     }
+    @objc private func toggleSidebar() { runtime.setSidebarCollapsed(!runtime.sidebarCollapsed) }
 
-    func reloadChrome() { sidebar.reloadData(); reloadTabs() }
+    func reloadChrome() {
+        renderingSelection = true
+        defer { renderingSelection = false }
+        sidebar.reloadData()
+        if let selected = runtime.selectedAccountId, let index = visibleAccounts.firstIndex(where: { $0.id == selected }) {
+            sidebar.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        }
+        reloadTabs()
+    }
     func layoutWebArea() {
         runtime.attachAllWebViews(to: webHost)
         if let id = runtime.selectedAccountId {
@@ -143,15 +166,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window?.contentView?.layer?.backgroundColor = NSColor.fromHex(theme.colors["surface"] ?? "#fff").cgColor
         scroll.layer?.backgroundColor = NSColor.fromHex(theme.colors["sidebar"] ?? "#f7f7f5").cgColor
         runtime.forEachSession { session in
+            session.applyPreferredAppearance(theme.scheme == "dark")
             session.currentWebView()?.underPageBackgroundColor = NSColor.fromHex(theme.colors["surface"] ?? "#fff")
         }
     }
 
     private func reloadTabs() {
         tabStrip.segmentCount = 0
+        tabStrip.isHidden = true
         guard let id = runtime.selectedAccountId, let session = runtime.sessionById(id) else { return }
         let snaps = session.tabSnapshots(platform: (try? runtime.store.get(id).platform) ?? "coze")
-        for (idx, snap) in snaps.enumerated() {
+        tabStrip.isHidden = snaps.count <= 1
+        for (idx, _) in snaps.enumerated() {
             tabStrip.segmentCount = snaps.count
             tabStrip.setLabel("页\(idx+1)", forSegment: idx)
             tabStrip.setSelected(idx == snaps.firstIndex(where: { ($0["active"] as? Bool) == true }), forSegment: idx)
@@ -244,10 +270,34 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let unified = menu.addItem(withTitle: "统一登录（敬请期待）", action: nil, keyEquivalent: "")
         unified.isEnabled = false
         menu.addItem(withTitle: "检查更新", action: #selector(checkUpdate), keyEquivalent: "")
+        let themes = NSMenu(title: "主题")
+        for (id, theme) in runtime.config.themes.sorted(by: { $0.key < $1.key }) {
+            let item = themes.addItem(withTitle: theme.label, action: #selector(themeMenuChanged(_:)), keyEquivalent: "")
+            item.representedObject = id; item.target = self; item.state = runtime.store.ui.theme == id ? .on : .off
+        }
+        let themeItem = menu.addItem(withTitle: "主题", action: nil, keyEquivalent: ""); themeItem.submenu = themes
+        let timers = NSMenu(title: "定时刷新")
+        for (minutes, label) in [(0, "关闭"), (15, "每15分钟"), (30, "每30分钟"), (60, "每小时"), (1440, "每天")] {
+            let item = timers.addItem(withTitle: label, action: #selector(timerMenuChanged(_:)), keyEquivalent: "")
+            item.representedObject = minutes; item.target = self; item.state = runtime.store.ui.refreshMinutes == minutes ? .on : .off
+        }
+        let timerItem = menu.addItem(withTitle: "定时刷新", action: nil, keyEquivalent: ""); timerItem.submenu = timers
+        menu.addItem(withTitle: runtime.store.ui.showArchived ? "不显示隐藏账号" : "显示隐藏账号", action: #selector(hiddenMenuChanged), keyEquivalent: "")
         menu.items.forEach { $0.target = self }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
     }
 
+    @objc private func themeMenuChanged(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        do { try runtime.store.setTheme(id); applyTheme() } catch { presentError(error) }
+    }
+    @objc private func timerMenuChanged(_ sender: NSMenuItem) {
+        guard let minutes = sender.representedObject as? Int else { return }
+        do { try runtime.store.setRefreshMinutes(minutes); runtime.scheduleRefreshTimer() } catch { presentError(error) }
+    }
+    @objc private func hiddenMenuChanged() {
+        do { try runtime.store.setShowArchived(!runtime.store.ui.showArchived); reloadChrome() } catch { presentError(error) }
+    }
     @objc private func openHelp() {
         helpController = HelpWindowController()
         helpController?.showWindow(nil)
@@ -267,7 +317,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    @objc private func tabChanged() { /* selection handled by segment index in future */ }
+    @objc private func tabChanged() {
+        guard let id = runtime.selectedAccountId, let session = runtime.sessionById(id) else { return }
+        session.selectTab(at: tabStrip.selectedSegment)
+    }
+    @objc func closeActivePage() {
+        guard let id = runtime.selectedAccountId, let session = runtime.sessionById(id), let tab = session.activeTabId else { return }
+        runtime.closePage(accountId: id, tabId: tab)
+    }
+    @objc func reloadPage() { activeSession?.reload() }
+    @objc func backPage() { activeSession?.goBack() }
+    @objc func forwardPage() { activeSession?.goForward() }
+    @objc func homePage() {
+        guard let id = runtime.selectedAccountId, let account = try? runtime.store.get(id), let session = runtime.sessionById(id) else { return }
+        session.navigateCurrent(to: runtime.navigationHome(platform: account.platform ?? "coze", accountId: id))
+    }
+    @objc func zoomIn() { activeSession?.applyZoom(min(3, (activeSession?.currentWebView()?.pageZoom ?? 1) * 1.1)) }
+    @objc func zoomOut() { activeSession?.applyZoom(max(0.5, (activeSession?.currentWebView()?.pageZoom ?? 1) / 1.1)) }
+    @objc func resetZoom() { activeSession?.applyZoom(1) }
+    private var activeSession: AccountSession? { runtime.selectedAccountId.flatMap { runtime.sessionById($0) } }
+    func installApplicationMenu() {
+        let main = NSMenu()
+        let app = NSMenu(); let appItem = NSMenuItem(); appItem.submenu = app; main.addItem(appItem)
+        app.addItem(withTitle: "退出原生对照版", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let view = NSMenu(title: "页面"); let item = NSMenuItem(title: "页面", action: nil, keyEquivalent: ""); item.submenu = view; main.addItem(item)
+        let entries: [(String, Selector, String)] = [
+            ("刷新当前网页", #selector(reloadPage), "r"), ("关闭当前网页", #selector(closeActivePage), "w"),
+            ("后退", #selector(backPage), "["), ("前进", #selector(forwardPage), "]"),
+            ("平台首页", #selector(homePage), "h"), ("放大", #selector(zoomIn), "="),
+            ("缩小", #selector(zoomOut), "-"), ("实际大小", #selector(resetZoom), "0")]
+        for (label, action, key) in entries { let command = view.addItem(withTitle: label, action: action, keyEquivalent: key); command.target = self }
+        NSApp.mainMenu = main
+    }
 
     override func keyDown(with event: NSEvent) {
         guard let selected = runtime.selectedAccountId, let session = runtime.sessionById(selected) else {
@@ -307,22 +388,32 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         let account = visibleAccounts[row]
         let number = runtime.store.accountNumber(for: account.id) ?? 0
         let cell = NSTableCellView()
-        let text = NSTextField(labelWithString: runtime.sidebarCollapsed ? "#\(number)" : "#\(number) \(account.displayName)")
-        text.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(text)
-        NSLayoutConstraint.activate([
-            text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
-        ])
-        if let icon = AppResourceLocator.platformIcon(platform: account.platform ?? "coze") {
-            let image = NSImageView(image: icon)
-            image.frame = NSRect(x: 4, y: 4, width: 20, height: 20)
-            cell.addSubview(image)
+        var image = AppResourceLocator.platformIcon(platform: account.platform ?? "coze")
+        let avatar = account.avatarMode == "custom" ? account.customAvatar : account.profile.avatar
+        if let data = AvatarCodec.decode(avatar), let picked = NSImage(data: data) { image = picked }
+        let icon = NSImageView(image: image ?? NSImage())
+        icon.frame = NSRect(x: 8, y: 12, width: 36, height: 36)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        cell.addSubview(icon)
+        let badge = NSTextField(labelWithString: String(number)); badge.font = .systemFont(ofSize: 10, weight: .semibold)
+        badge.frame = NSRect(x: 34, y: 4, width: 26, height: 16); cell.addSubview(badge)
+        if !runtime.sidebarCollapsed {
+            let text = NSTextField(labelWithString: account.displayName)
+            text.font = .systemFont(ofSize: 14, weight: .medium)
+            text.lineBreakMode = .byTruncatingTail
+            text.frame = NSRect(x: 56, y: 31, width: 190, height: 20)
+            let state = runtime.sessionById(account.id)?.isRunning == true ? (account.id == runtime.selectedAccountId ? "当前网页" : "后台运行") : "网页未打开"
+            let note = NSTextField(labelWithString: "\(runtime.config.platforms[account.platform ?? "coze"]?.label ?? "") · \(state)")
+            note.font = .systemFont(ofSize: 11); note.textColor = .secondaryLabelColor
+            note.frame = NSRect(x: 56, y: 12, width: 190, height: 18)
+            cell.addSubview(text); cell.addSubview(note)
         }
+        cell.toolTip = "#\(number) \(account.displayName) · \(account.note)"
         return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !renderingSelection else { return }
         let row = sidebar.selectedRow
         guard row >= 0, row < visibleAccounts.count else { return }
         runtime.select(accountId: visibleAccounts[row].id)
@@ -343,6 +434,7 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         menu.addItem(withTitle: account.archived ? "取消隐藏" : "隐藏", action: #selector(toggleHide(_:)), keyEquivalent: "").representedObject = account.id
         menu.addItem(withTitle: "仅清除登录…", action: #selector(clearData(_:)), keyEquivalent: "").representedObject = account.id
         menu.addItem(withTitle: "删除账号…", action: #selector(deleteAccount(_:)), keyEquivalent: "").representedObject = account.id
+        menu.items.forEach { $0.target = self }
         return menu
     }
 
@@ -354,7 +446,7 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     @objc private func editAccount(_ sender: NSMenuItem) {
-        let id = (sender.representedObject as? UUID) ?? visibleAccounts[sidebar.selectedRow].id
+        guard let id = sender.representedObject as? UUID else { return }
         guard let account = try? runtime.store.get(id) else { return }
         setBusy(true)
         defer { setBusy(false) }
@@ -364,14 +456,19 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         let note = NSTextField(string: account.note)
         let useProfile = NSButton(checkboxWithTitle: "使用网页昵称", target: nil, action: nil)
         useProfile.state = account.useProfileName ? .on : .off
-        let stack = NSStackView(views: [name, note, useProfile])
+        let custom = NSButton(checkboxWithTitle: "使用自定义头像", target: nil, action: nil)
+        custom.state = account.avatarMode == "custom" ? .on : .off
+        let avatar = AvatarPickerButton(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
+        avatar.title = "选择头像…"
+        avatar.imageDataURL = account.customAvatar
+        let stack = NSStackView(views: [name, note, useProfile, custom, avatar])
         stack.orientation = .vertical
         alert.accessoryView = stack
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
-            try runtime.store.edit(id: id, name: name.stringValue, note: note.stringValue, useProfileName: useProfile.state == .on, avatarMode: nil, customAvatar: nil)
+            try runtime.store.edit(id: id, name: name.stringValue, note: note.stringValue, useProfileName: useProfile.state == .on, avatarMode: custom.state == .on ? "custom" : "sync", customAvatar: avatar.imageDataURL)
             reloadChrome()
         } catch { presentError(error) }
     }

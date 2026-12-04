@@ -31,7 +31,7 @@ public struct ControlResponseError: Encodable {
 }
 
 public struct AnyCodable: Encodable {
-    private let value: Any
+    let value: Any
     public init(_ value: Any) { self.value = value }
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()

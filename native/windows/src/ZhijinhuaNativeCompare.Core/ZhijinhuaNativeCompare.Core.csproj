@@ -2,10 +2,12 @@
   <PropertyGroup>
     <RootNamespace>Zhijinhua.NativeCompare.Core</RootNamespace>
     <AssemblyName>ZhijinhuaNativeCompare.Core</AssemblyName>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetLockFilePath>packages.lock.json</NuGetLockFilePath>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\..\..\shared\*.json" Link="Resources\%(Filename)%(Extension)" />
-    <EmbeddedResource Include="..\..\..\shared\update-native-public-key.pem" />
+    <EmbeddedResource Include="..\..\..\shared\update-public-key.pem" Link="Resources\update-public-key.pem" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />

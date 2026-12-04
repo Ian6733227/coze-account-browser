@@ -31,11 +31,12 @@ public static class UpdateVerifier
         var signature = Convert.FromBase64String(envelope.Signature);
         if (signature.Length != 64)
             throw new InvalidOperationException("更新说明格式无效。");
-        var pem = ResourceLoader.ReadText("update-native-public-key.pem");
+        var pem = ResourceLoader.ReadText("update-public-key.pem");
         var der = Convert.FromBase64String(string.Concat(pem.Split('\n').Where(l => !l.StartsWith("-----"))));
         var rawKey = der[^32..];
-        var verifier = new Ed25519Signer(new Ed25519PublicKeyParameters(rawKey, 0));
-        verifier.Init(false);
+        var key = new Ed25519PublicKeyParameters(rawKey, 0);
+        var verifier = new Ed25519Signer();
+        verifier.Init(false, key);
         verifier.BlockUpdate(payload, 0, payload.Length);
         if (!verifier.VerifySignature(signature))
             throw new InvalidOperationException("更新签名校验失败。");

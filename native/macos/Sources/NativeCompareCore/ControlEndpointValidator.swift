@@ -1,29 +1,25 @@
 import Foundation
 
 public enum ControlEndpointValidator {
+    static func require(_ url: URL, type: FileAttributeType, mode: Int) throws {
+        let a = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard a[.type] as? FileAttributeType == type,
+              (a[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+              (a[.posixPermissions] as? NSNumber)?.intValue == mode else {
+            throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "本机控制通道类型、归属或权限不正确"])
+        }
+    }
     public static func validateClientAccess(paths: DataPaths) throws {
-        let dir = paths.controlDirectory
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: dir.path) else {
-            throw NSError(domain: "NativeCompare", code: Int(ENOENT), userInfo: [NSLocalizedDescriptionKey: "控制通道尚未启动"])
-        }
-        let attrs = try fm.attributesOfItem(atPath: dir.path)
-        if let perms = attrs[.posixPermissions] as? NSNumber, perms.intValue & 0o077 != 0 {
-            throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "本机控制目录权限不正确"])
-        }
-        let markerURL = paths.controlMarker
-        guard fm.fileExists(atPath: markerURL.path) else {
-            throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "本机控制通道权限不正确"])
-        }
-        let marker = try JSONSerialization.jsonObject(with: Data(contentsOf: markerURL)) as? [String: Any]
-        guard marker?["digest"] as? String == String(paths.rootDigest),
-              marker?["endpointVersion"] as? String == NativeCompareMetadata.ipcEndpointVersion else {
-            throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "控制端点版本或归属不匹配"])
-        }
-        let socket = paths.controlSocket.path
-        let sattrs = try fm.attributesOfItem(atPath: socket)
-        if let type = sattrs[.type] as? FileAttributeType, type != .typeSocket {
-            throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "控制通道类型不正确"])
+        try require(paths.controlDirectory, type: .typeDirectory, mode: 0o700)
+        try require(paths.controlMarker, type: .typeRegular, mode: 0o600)
+        try require(paths.controlSocket, type: .typeSocket, mode: 0o600)
+        let marker = try JSONSerialization.jsonObject(with: Data(contentsOf: paths.controlMarker)) as? [String: Any]
+        guard marker?["digest"] as? String == paths.rootDigest,
+              marker?["endpointVersion"] as? String == NativeCompareMetadata.ipcEndpointVersion,
+              marker?["appId"] as? String == paths.identity.appId,
+              let token = marker?["token"] as? String, token.count >= 32,
+              let pid = marker?["pid"] as? Int32, kill(pid, 0) == 0 else {
+            throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "控制端点版本、身份或存活状态不匹配"])
         }
     }
 }

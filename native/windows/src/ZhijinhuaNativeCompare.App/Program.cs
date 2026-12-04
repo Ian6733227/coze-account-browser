@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Web.WebView2.Core;
 using Zhijinhua.NativeCompare.App;
 using Zhijinhua.NativeCompare.Core;
 
@@ -9,11 +10,23 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        var launch = LaunchOptions.Parse(args);
+        if (launch.UpdateHelperPlan != null)
+        {
+            Environment.ExitCode = UpdateHelperEntry.Run(launch.UpdateHelperPlan);
+            return;
+        }
         ApplicationConfiguration.Initialize();
         var config = SharedConfig.Load();
-        var root = ParseDataRoot(args) ?? DataPaths.DefaultRoot(config.Identity);
+        var root = launch.DataRoot ?? DataPaths.DefaultRoot(config.Identity);
         try
         {
+            if (launch.SelfTest)
+            {
+                var marker = Path.Combine(root, "self-test.marker");
+                if (!File.Exists(marker))
+                    throw new InvalidOperationException("自检需要带 self-test.marker 的自有资料目录。");
+            }
             var paths = new DataPaths(root, config.Identity);
             if (!SingleInstance.TryAcquire(paths.LockFile))
             {
@@ -23,25 +36,21 @@ internal static class Program
             if (!WebView2Bootstrap.EnsureRuntime())
             {
                 MessageBox.Show(
-                    "未检测到 Microsoft Edge WebView2 固定版本或 Evergreen 运行时。\n请从 https://developer.microsoft.com/microsoft-edge/webview2/ 安装 Evergreen Runtime 后重试。",
+                    "未检测到 Microsoft Edge WebView2 Evergreen 运行时。\n请从 https://developer.microsoft.com/microsoft-edge/webview2/ 安装后重试。",
                     config.Identity.DisplayName);
                 return;
             }
             var store = new AccountStore(paths, config);
             var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-            Application.Run(new MainForm(paths, config, store, token));
+            Directory.CreateDirectory(paths.Root);
+            File.WriteAllText(Path.Combine(paths.Root, "ownership-manifest.json"),
+                System.Text.Json.JsonSerializer.Serialize(new { appId = config.Identity.AppId, root, synthetic = launch.Synthetic }));
+            Application.Run(new MainForm(paths, config, store, token, launch));
         }
         catch (Exception ex)
         {
             MessageBox.Show(ex.Message, config.Identity.DisplayName);
         }
-    }
-
-    private static string? ParseDataRoot(string[] args)
-    {
-        for (var i = 0; i < args.Length - 1; i++)
-            if (args[i] == "--data-root") return args[i + 1];
-        return null;
     }
 }
 
@@ -63,9 +72,6 @@ internal static class SingleInstance
 
 internal static class WebView2Bootstrap
 {
-    public static bool EnsureRuntime()
-    {
-        var version = Microsoft.Web.WebView2.Core.CoreWebView2Environment.GetAvailableBrowserVersionString();
-        return !string.IsNullOrWhiteSpace(version);
-    }
+    public static bool EnsureRuntime() =>
+        !string.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString());
 }

@@ -6,7 +6,9 @@ public struct DataPaths: Sendable {
     public let identity: AppIdentity
 
     public init(root: URL, identity: AppIdentity) throws {
-        let resolved = root.standardizedFileURL
+        let raw = root.standardizedFileURL.path
+        let canonical = raw.hasPrefix("/var/") ? "/private" + raw : (raw.hasPrefix("/tmp/") ? "/private" + raw : raw)
+        let resolved = URL(fileURLWithPath: canonical, isDirectory: true)
         try CandidateRootGuard.validate(candidateRoot: resolved, identity: identity)
         self.root = resolved
         self.identity = identity
@@ -62,15 +64,53 @@ public struct CandidateRootMarker: Codable {
 public enum CandidateRootGuard {
     public static func validate(candidateRoot: URL, identity: AppIdentity) throws {
         let fm = FileManager.default
-        let electronDefault = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent(identity.electronDataDirName, isDirectory: true)
-        if candidateRoot.standardizedFileURL == electronDefault.standardizedFileURL {
-            throw NSError(domain: "NativeCompare", code: 10, userInfo: [NSLocalizedDescriptionKey: "不能使用 Electron 默认资料目录。"])
+        let candidate = candidateRoot.standardizedFileURL
+        let oldRoot = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent(identity.electronDataDirName).standardizedFileURL.path
+        func fail(_ message: String) throws {
+            throw NSError(domain: "NativeCompare", code: 10, userInfo: [NSLocalizedDescriptionKey: message])
         }
-        let resolved = candidateRoot.resolvingSymlinksInPath().path
-        let electronResolved = electronDefault.resolvingSymlinksInPath().path
-        if resolved == electronResolved {
-            throw NSError(domain: "NativeCompare", code: 11, userInfo: [NSLocalizedDescriptionKey: "资料目录不能指向 Electron 目录。"])
+        guard candidate.path != "/", candidate.path != fm.homeDirectoryForCurrentUser.path,
+              !candidate.pathComponents.contains(identity.electronDataDirName),
+              candidate.path != oldRoot, !candidate.path.hasPrefix(oldRoot + "/") else {
+            try fail("不能使用旧版资料目录或系统父目录。")
+            return
+        }
+        // No symlink in any existing ancestor, including dangling symlinks.
+        var cursor = candidate
+        while cursor.path != "/" {
+            if let attrs = try? fm.attributesOfItem(atPath: cursor.path), attrs[.type] as? FileAttributeType == .typeSymbolicLink {
+                try fail("资料目录不能经过符号链接。")
+            }
+            cursor.deleteLastPathComponent()
+        }
+        if fm.fileExists(atPath: candidate.path) {
+            let attrs = try fm.attributesOfItem(atPath: candidate.path)
+            guard attrs[.type] as? FileAttributeType == .typeDirectory,
+                  (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else {
+                try fail("资料目录类型或归属不正确。")
+                return
+            }
+            let marker = candidate.appendingPathComponent(identity.candidateRootMarker)
+            if fm.fileExists(atPath: marker.path) {
+                let attrs = try fm.attributesOfItem(atPath: marker.path)
+                guard attrs[.type] as? FileAttributeType == .typeRegular,
+                      (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+                      let info = try? JSONDecoder().decode(CandidateRootMarker.self, from: Data(contentsOf: marker)),
+                      info.appId == identity.appId, info.owner == String(getuid()) else {
+                    try fail("资料目录的应用标识或归属不匹配。")
+                    return
+                }
+            } else if !(try fm.contentsOfDirectory(atPath: candidate.path)).isEmpty {
+                // Explicit per-run harness marker is accepted only at its exact created root.
+                let owner = candidate.appendingPathComponent("ownership-manifest.json")
+                let info = (try? Data(contentsOf: owner)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                guard (info?["dataRoot"] as? String).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } == candidate.path,
+                      (info?["bundleId"] as? String)?.hasPrefix(identity.bundleId + ".qa.") == true else {
+                    try fail("非空目录没有本应用的归属标记。")
+                    return
+                }
+            }
         }
     }
 }

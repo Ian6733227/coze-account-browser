@@ -16,10 +16,18 @@ public final class ControlServer {
 
     public func start() throws {
         let dir = paths.controlDirectory
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: dir.path) {
+            try ControlEndpointValidator.require(dir, type: .typeDirectory, mode: 0o700)
+        } else { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         let socketPath = paths.controlSocket.path
         if FileManager.default.fileExists(atPath: socketPath) {
+            try ControlEndpointValidator.require(paths.controlSocket, type: .typeSocket, mode: 0o600)
+            // Only an owned, dead endpoint may be replaced after acquiring the root lock.
+            let old = (try? Data(contentsOf: paths.controlMarker)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            guard old?["appId"] as? String == paths.identity.appId,
+                  old?["digest"] as? String == paths.rootDigest,
+                  let pid = old?["pid"] as? Int32, kill(pid, 0) != 0, errno == ESRCH else { throw POSIXError(.EEXIST) }
             try FileManager.default.removeItem(atPath: socketPath)
         }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -45,6 +53,7 @@ public final class ControlServer {
         acceptSource = source
         let marker: [String: Any] = [
             "digest": String(paths.rootDigest),
+            "appId": paths.identity.appId,
             "pid": ProcessInfo.processInfo.processIdentifier,
             "at": Date().timeIntervalSince1970,
             "token": token,
@@ -106,6 +115,10 @@ public final class ControlServer {
         let decoder = JSONDecoder()
         var requestId: String?
         do {
+            guard let fields = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  Set(fields.keys).isSubset(of: ["v", "requestId", "command", "auth", "account", "url", "collapsed"]) else {
+                throw ControlError(code: .invalidRequest, message: "未知请求字段。")
+            }
             let request = try decoder.decode(ControlRequest.self, from: line)
             requestId = request.requestId
             let result: [String: AnyCodable] = try DispatchQueue.main.sync {

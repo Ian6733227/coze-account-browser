@@ -8,16 +8,20 @@ public delegate Dictionary<string, object?> ControlHandler(Dictionary<string, ob
 
 public sealed class ControlPipeServer : IDisposable
 {
+    private const int MaxLineBytes = 16_384;
     private readonly DataPaths _paths;
     private readonly string _token;
-    private readonly ControlHandler _handler;
+    private readonly Func<Dictionary<string, object?>, Dictionary<string, object?>> _uiDispatch;
     private CancellationTokenSource? _cts;
 
-    public ControlPipeServer(DataPaths paths, string token, ControlHandler handler)
+    public ControlPipeServer(
+        DataPaths paths,
+        string token,
+        Func<Dictionary<string, object?>, Dictionary<string, object?>> uiDispatch)
     {
         _paths = paths;
         _token = token;
-        _handler = handler;
+        _uiDispatch = uiDispatch;
     }
 
     public void Start()
@@ -31,37 +35,35 @@ public sealed class ControlPipeServer : IDisposable
             ["token"] = _token,
             ["endpointVersion"] = NativeMetadata.IpcEndpointVersion
         };
-        File.WriteAllText(_paths.ControlMarker, JsonSerializer.Serialize(marker) + "\n");
+        AtomicWrite.WriteText(_paths.ControlMarker, JsonSerializer.Serialize(marker) + "\n");
         _cts = new CancellationTokenSource();
-        _ = Task.Run(() => Loop(_cts.Token));
+        _ = Task.Run(() => LoopAsync(_cts.Token));
     }
 
-    private async Task Loop(CancellationToken token)
+    private async Task LoopAsync(CancellationToken token)
     {
+        var pipeBase = _paths.PipeName.Replace(@"\\.\pipe\", "", StringComparison.Ordinal);
         while (!token.IsCancellationRequested)
         {
             await using var server = new NamedPipeServerStream(
-                _paths.PipeName.Replace(@"\\.\pipe\", ""),
+                pipeBase,
                 PipeDirection.InOut,
                 NamedPipeServerStream.MaxAllowedServerInstances,
                 PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous,
-                16_384,
-                16_384,
-                null,
-                HandleInheritability.None,
-                PipeAccessRights.ReadWrite);
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
+                MaxLineBytes,
+                MaxLineBytes);
             try
             {
-                await server.WaitForConnectionAsync(token);
+                await server.WaitForConnectionAsync(token).ConfigureAwait(false);
                 using var reader = new StreamReader(server, Encoding.UTF8, leaveOpen: true);
-                var line = await reader.ReadLineAsync(token);
-                if (line == null) continue;
+                var line = await reader.ReadLineAsync(token).ConfigureAwait(false);
+                if (line == null || Encoding.UTF8.GetByteCount(line) > MaxLineBytes) continue;
                 var request = JsonSerializer.Deserialize<Dictionary<string, object?>>(line) ?? new();
-                var reply = Handle(request);
+                var reply = await Task.Run(() => Handle(request)).ConfigureAwait(false);
                 var json = JsonSerializer.Serialize(reply) + "\n";
                 var bytes = Encoding.UTF8.GetBytes(json);
-                await server.WriteAsync(bytes, token);
+                await server.WriteAsync(bytes, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { break; }
             catch { /* drop client */ }
@@ -73,20 +75,21 @@ public sealed class ControlPipeServer : IDisposable
         var requestId = request.GetValueOrDefault("requestId")?.ToString();
         try
         {
-            if (request.GetValueOrDefault("v")?.ToString() != "1" || requestId is null)
+            ControlEndpointValidator.ValidateClientAccess(_paths);
+            if (request.GetValueOrDefault("v")?.ToString() != "1" || string.IsNullOrWhiteSpace(requestId) || requestId.Length > 64)
                 throw new ControlException("INVALID_REQUEST", "请求协议不正确。");
             if (request.GetValueOrDefault("auth")?.ToString() != _token)
                 throw new ControlException("INVALID_REQUEST", "控制认证失败。");
-            var result = _handler(request);
+            var result = _uiDispatch(request);
             return new Dictionary<string, object?> { ["ok"] = true, ["requestId"] = requestId, ["result"] = result };
         }
         catch (ControlException ex)
         {
-            return new Dictionary<string, object?> { ["ok"] = false, ["requestId"] = requestId, ["error"] = new { code = ex.Code, message = ex.Message } };
+            return new Dictionary<string, object?> { ["ok"] = false, ["requestId"] = requestId, ["error"] = new Dictionary<string, object?> { ["code"] = ex.Code, ["message"] = ex.Message } };
         }
         catch (Exception ex)
         {
-            return new Dictionary<string, object?> { ["ok"] = false, ["requestId"] = requestId, ["error"] = new { code = "INVALID_REQUEST", message = ex.Message } };
+            return new Dictionary<string, object?> { ["ok"] = false, ["requestId"] = requestId, ["error"] = new Dictionary<string, object?> { ["code"] = "INVALID_REQUEST", ["message"] = ex.Message } };
         }
     }
 
@@ -107,13 +110,20 @@ public static class ControlPipeClient
 
     public static Dictionary<string, object?> Request(DataPaths paths, string command, Dictionary<string, object?> parameters, TimeSpan timeout)
     {
+        ControlEndpointValidator.ValidateClientAccess(paths);
         var marker = JsonDocument.Parse(File.ReadAllText(paths.ControlMarker));
+        if (marker.RootElement.GetProperty("digest").GetString() != paths.RootDigest)
+            throw new IOException("控制端点归属不匹配。");
+        if (marker.RootElement.GetProperty("endpointVersion").GetString() != NativeMetadata.IpcEndpointVersion)
+            throw new IOException("控制端点版本不匹配。");
         var token = marker.RootElement.GetProperty("token").GetString()!;
         var requestId = Guid.NewGuid().ToString();
         var body = new Dictionary<string, object?> { ["v"] = 1, ["requestId"] = requestId, ["command"] = command, ["auth"] = token };
         foreach (var kv in parameters) body[kv.Key] = kv.Value;
         var json = JsonSerializer.Serialize(body) + "\n";
-        using var client = new NamedPipeClientStream(".", paths.PipeName.Replace(@"\\.\pipe\", ""), PipeDirection.InOut, PipeOptions.Asynchronous);
+        if (Encoding.UTF8.GetByteCount(json) > 16_384) throw new IOException("请求过大");
+        var pipeName = paths.PipeName.Replace(@"\\.\pipe\", "", StringComparison.Ordinal);
+        using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         client.Connect((int)timeout.TotalMilliseconds);
         var bytes = Encoding.UTF8.GetBytes(json);
         client.Write(bytes);

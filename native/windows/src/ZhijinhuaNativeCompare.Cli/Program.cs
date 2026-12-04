@@ -17,7 +17,8 @@ static int CliMain(string[] args)
         if (parsed.Command == "endpoint") { Print(new { ok = true, result = ControlPipeClient.Endpoint(paths) }); return 0; }
         if (parsed.Command == "launch")
         {
-            LaunchGui(paths);
+            if (TryLiveAttach(paths)) { Print(new { ok = true, result = new { attached = true } }); return 0; }
+            LaunchGui(paths, synthetic: Environment.GetEnvironmentVariable("NATIVE_COMPARE_SYNTHETIC") == "1");
             var deadline = DateTime.UtcNow.Add(parsed.Timeout);
             while (DateTime.UtcNow < deadline)
             {
@@ -56,12 +57,29 @@ static int CliMain(string[] args)
     }
 }
 
-static void LaunchGui(DataPaths paths)
+static bool TryLiveAttach(DataPaths paths)
+{
+    try
+    {
+        ControlEndpointValidator.ValidateClientAccess(paths);
+        var reply = ControlPipeClient.Request(paths, "status", new(), TimeSpan.FromSeconds(1));
+        if (reply.GetValueOrDefault("ok") is not true) return false;
+        if (reply.TryGetValue("result", out var result) && result is JsonElement el &&
+            el.TryGetProperty("endpointVersion", out var ver))
+            return ver.GetString() == NativeMetadata.IpcEndpointVersion;
+        return false;
+    }
+    catch { return false; }
+}
+
+static void LaunchGui(DataPaths paths, bool synthetic)
 {
     var exe = Path.Combine(AppContext.BaseDirectory, "智进化AI聚合工作台-原生对照版.exe");
     if (!File.Exists(exe))
         exe = Path.Combine(AppContext.BaseDirectory, "..", "ZhijinhuaNativeCompare.App", "bin", "Release", "net10.0-windows", "win-x64", "智进化AI聚合工作台-原生对照版.exe");
-    Process.Start(new ProcessStartInfo(exe, $"--data-root \"{paths.Root}\"") { UseShellExecute = true });
+    var args = $"--data-root \"{paths.Root}\"";
+    if (synthetic) args += " --synthetic";
+    Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true });
 }
 
 static void Print(object obj) => Console.WriteLine(JsonSerializer.Serialize(obj));
@@ -74,8 +92,8 @@ file sealed class CliParseException : Exception
 file static class CliParser
 {
     public static string Help => """
-zhijinhua-native-compare — 智进化 AI 聚合工作台 · 原生对照版本机控制 CLI
-  launch | accounts | status | switch <id> | open <url> [--account N] | open-all | sidebar collapse|expand | endpoint | --version
+zhijinhua-native-compare — 原生对照版 Windows CLI
+  launch | accounts | status | switch <id> | open <url> | open-all | sidebar collapse|expand | endpoint
 """;
 
     public static (string Command, string? DataRoot, string? Account, string? Url, bool? Collapsed, TimeSpan Timeout) Parse(string[] args)

@@ -76,6 +76,12 @@ final class AppRuntime: BrowserControlState {
             config: config,
             syntheticBase: fixtureServer?.baseURL
         )
+        session.onChange = { [weak self] in
+            self?.windowController?.reloadChrome()
+        }
+        session.onReady = { [weak self] in
+            self?.syncProfile(for: account.id) { _ in }
+        }
         sessions[account.id] = session
         return session
     }
@@ -222,23 +228,20 @@ final class AppRuntime: BrowserControlState {
     }
 
     func syncProfile(for accountId: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
-        let account = try! store.get(accountId)
-        guard account.avatarMode != "custom", account.useProfileName || account.profileNamePreference != false else {
-            completion(.success(())); return
-        }
+        guard let account = try? store.get(accountId), let session = sessions[accountId] else { completion(.failure(StoreError.notFound)); return }
         let platform = account.platform ?? "coze"
-        sessions[accountId]?.syncProfile(platform: platform, synthetic: synthetic) { [weak self] name, avatarURL in
-            guard let self else { return }
-            guard let name, !name.isEmpty else { completion(.success(())); return }
-            if account.useProfileName {
+        session.syncProfile(platform: platform, synthetic: synthetic) { [weak self] name, avatarURL in
+            guard let self, let current = try? self.store.get(accountId), let name, !name.isEmpty else { completion(.success(())); return }
+            let save: (String?) -> Void = { [weak self] avatar in
+                guard let self, let latest = try? self.store.get(accountId) else { completion(.failure(StoreError.notFound)); return }
                 do {
-                    try self.store.profile(id: accountId, name: name, avatar: avatarURL ?? "")
-                    self.windowController?.reloadChrome()
-                    completion(.success(()))
+                    try self.store.profile(id: accountId, name: name, avatar: avatar ?? latest.profile.avatar)
+                    self.windowController?.reloadChrome(); completion(.success(()))
                 } catch { completion(.failure(error)) }
-            } else {
-                completion(.success(()))
             }
+            guard current.avatarMode != "custom", let text = avatarURL, let url = URL(string: text), !self.synthetic else { save(nil); return }
+            let fetch = AvatarFetch(platform: platform)
+            fetch.start(url: url) { avatar in save(avatar) }
         }
     }
 

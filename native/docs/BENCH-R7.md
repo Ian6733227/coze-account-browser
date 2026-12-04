@@ -35,11 +35,11 @@ Env: NATIVE_BENCH_TOKEN=native-compare-bench-v1
 
 Emit JSONL (one object per line):
 
-1. **`bench_ready`** — after **all** accounts loaded: `started_to_ready_ms`, `accounts[]` with `stored`, `cookie`, `tick`, `bg`, `visibility`, `attributed_pids[]` `{pid,kind}`  
-2. **`bench_sample`** (×30, ~1 Hz): `second`, `attributed` metrics, optional `unattributed_webkit` / `webview2_unattributed` **separate**  
-3. **`bench_done`** — normal shutdown only  
+1. **`bench_ready`** — after **all** accounts loaded: `started_to_ready_ms`, `accounts[]` with `stored`, `cookie`, `tick`, `bg`, `visibility`, `attributed_pids[]` `{pid,kind}`
+2. **`bench_sample`** (×30, ~1 Hz): `second`, `attributed` metrics, optional `unattributed_webkit` / `webview2_unattributed` **separate**
+3. **`bench_done`** — normal shutdown only
 
-**Mac:** WKWebView process attribution strict; if reparented WebKit PIDs not in closure, list under `unattributed_webkit` — **no winner claim**.  
+**Mac:** WKWebView process attribution strict; if reparented WebKit PIDs not in closure, list under `unattributed_webkit` — **no winner claim**.
 **Windows:** `CoreWebView2Environment.GetProcessInfos()` (and extended if available) for pid/kind; pair with `Get-Process` for whole-process RSS when closure proven.
 
 **QA state only** for active-switch p50/p95 (no production page eval).

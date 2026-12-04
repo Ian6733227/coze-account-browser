@@ -503,6 +503,27 @@ internal sealed class MainForm : Form
         return false;
     }
 
+    internal async Task<(bool Pause, bool Clear)> VerifyPauseAndClearAsync() {
+        if (!_launch.SelfTest) return (false, false);
+        var accounts = _store.Accounts.Where(a => !a.Archived).Take(2).ToArray();
+        var first = accounts[0]; var other = accounts[1];
+        var proof = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(Path.Combine(_paths.Root, "cold-restart-probes.json")))!;
+        var session = _sessions[first.Id]; var otherSession = _sessions[other.Id];
+
+        PauseAccount(first.Id);
+        var released = !session.IsRunning;
+        await SelectAccountAsync(first.Id, false);
+        await session.WaitForPageReadyAsync(TimeSpan.FromSeconds(20));
+        var preserved = await session.VerifyPersistenceProbeAsync(proof[first.Id.ToString()]);
+        await session.ClearProfileAsync();
+        await session.EnsurePrimaryAsync(HomeUrl(first.Platform ?? "coze", first.Id));
+        await session.WaitForPageReadyAsync(TimeSpan.FromSeconds(20));
+        var cleared = session.IsPageReady && await session.ReadStorageKeyAsync("cold-restart-proof") == null &&
+                      !await session.VerifyPersistenceProbeAsync(proof[first.Id.ToString()]);
+        var otherKept = await otherSession.VerifyPersistenceProbeAsync(proof[other.Id.ToString()]);
+        return (released && preserved, cleared && otherKept);
+    }
+
     internal async Task SeedColdRestartAsync() {
         if (!_launch.SelfTest) throw new InvalidOperationException("仅限合成自检");
         var markers = new Dictionary<string, string>();

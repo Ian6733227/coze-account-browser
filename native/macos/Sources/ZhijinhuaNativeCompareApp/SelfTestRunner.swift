@@ -95,7 +95,10 @@ import NativeCompareCore
         if LaunchConfiguration.shared.fixtureOrigin != nil {
             try await verifyProfileNames(accounts)
         }
-        if restartProbe { try await exercisePopup(accounts[0]) }
+        if restartProbe {
+            try await exercisePopup(accounts[0])
+            try await exercisePauseAndClear(accounts[0], unaffected: accounts[1])
+        }
     }
 
     private func verifyProfileNames(_ accounts: [AccountRecord]) async throws {
@@ -134,6 +137,40 @@ import NativeCompareCore
         let count = session.tabSnapshots(platform: account.platform ?? "coze").count
         record("popup_preserves_opener_and_container", passed && count == initial + 1, "same-origin auth-style popup")
         if let tab = session.activeTabId, count == initial + 1 { session.closeTab(tab) }
+    }
+
+    private func exercisePauseAndClear(_ account: AccountRecord, unaffected: AccountRecord) async throws {
+        let values = try JSONDecoder().decode([String: String].self,
+            from: Data(contentsOf: paths.root.appendingPathComponent("qa-persistence.json")))
+        let marker = values[account.id.uuidString.lowercased()]
+        let otherMarker = values[unaffected.id.uuidString.lowercased()]
+        try runtime.pauseAccount(account.id)
+        let released = runtime.sessionById(account.id)?.isRunning == false
+        runtime.select(accountId: account.id)
+        let resumed = try await readProbeWhenReady(account)
+        record("pause_releases_view_and_reopens_saved_data", released && resumed == marker,
+               "pause then reopen target, using the same WebKit store")
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            runtime.clearAccountData(id: account.id) { continuation.resume(with: $0) }
+        }
+        runtime.select(accountId: account.id)
+        let cleared = try await readProbeWhenReady(account)
+        let other = try await readProbeWhenReady(unaffected)
+        record("clear_affects_only_target_store", cleared == nil && other == otherMarker,
+               "temporary test store cleared and neighboring store preserved")
+    }
+
+    private func readProbeWhenReady(_ account: AccountRecord) async throws -> String? {
+        let deadline = ProcessInfo.processInfo.systemUptime + 12
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if let session = runtime.sessionById(account.id), session.isRunning,
+               let state = try? await js(session, "window.__NATIVE_FIXTURE__?.account"),
+               state as? String == account.id.uuidString.lowercased() {
+                return try await js(session, "localStorage.getItem('cold-restart-proof')") as? String
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw NSError(domain: "Harness", code: 9)
     }
 
     private func executable(_ args: [String]) async throws -> (Int32, [String: Any]) {

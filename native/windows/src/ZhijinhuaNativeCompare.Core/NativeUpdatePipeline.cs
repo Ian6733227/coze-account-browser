@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Net;
+using System.Reflection.PortableExecutable;
+using System.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -84,24 +86,37 @@ public static class NativeUpdatePipeline
         long uncompressed = 0;
         using (var zip = ZipFile.OpenRead(zipPath))
         {
+            if (zip.Entries.Count is 0 or > 5000)
+                throw new InvalidOperationException("压缩包目录条目数无效");
             foreach (var entry in zip.Entries)
             {
-                if (string.IsNullOrEmpty(entry.Name) && entry.FullName.EndsWith('/')) continue;
-                var name = entry.FullName.Replace('\\', '/');
-                if (name.Contains("..", StringComparison.Ordinal) || name.StartsWith('/') || name.Contains(':'))
+                var name = entry.FullName;
+                var directory = name.EndsWith('/');
+                var segments = name.TrimEnd('/').Split('/');
+                if (segments.Any(segment => segment.Length == 0 || segment is "." or ".." || segment.EndsWith('.') || segment.EndsWith(' ') ||
+                    segment.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
                     throw new InvalidOperationException("压缩路径非法");
-                if (!seen.Add(name)) throw new InvalidOperationException("压缩路径重复");
+
+                var unixType = (entry.ExternalAttributes >> 16) & 0xf000;
+                if (unixType is not (0 or 0x8000 or 0x4000) ||
+                    (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("压缩包包含链接或特殊文件");
+                var canonical = string.Join('/', segments).Normalize(NormalizationForm.FormC);
+                if (!seen.Add(canonical)) throw new InvalidOperationException("压缩路径重复");
+                if (entry.Length < 0 || entry.Length > MaxZipUncompressed - uncompressed)
+                    throw new InvalidOperationException("解压大小超过限制");
                 uncompressed += entry.Length;
-                if (uncompressed > MaxZipUncompressed) throw new InvalidOperationException("压缩炸弹");
-                var dest = Path.GetFullPath(Path.Combine(stage, name));
-                if (!dest.StartsWith(Path.GetFullPath(stage), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("ZipSlip");
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                if (entry.Length == 0 && name.EndsWith('/')) continue;
-                entry.ExtractToFile(dest, overwrite: false);
-                var attrs = File.GetAttributes(dest);
-                if ((attrs & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException("符号链接不允许");
+
+                var dest = Path.GetFullPath(Path.Combine(stage, canonical));
+                if (!dest.StartsWith(stage + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("压缩路径越界");
+                if (directory) {
+                    if (entry.Length != 0) throw new InvalidOperationException("目录含有文件数据");
+                    Directory.CreateDirectory(dest);
+                } else {
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    entry.ExtractToFile(dest, overwrite: false);
+                }
             }
         }
         var appDir = FindSingleAppPayload(stage);
@@ -123,17 +138,17 @@ public static class NativeUpdatePipeline
             ?? throw new InvalidOperationException("身份 JSON 无效");
         if (id.AppId.Contains("electron", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("拒绝 Electron 身份");
-        var exe = Directory.GetFiles(appDir, "*.exe", SearchOption.TopDirectoryOnly).SingleOrDefault()
-            ?? throw new InvalidOperationException("缺少可执行文件");
+        var exe = Path.Combine(appDir, UpdateNativeInstaller.ApplicationExecutable);
+        if (!File.Exists(exe)) throw new InvalidOperationException("缺少可执行文件");
         ValidatePeHeader(exe);
     }
 
     private static void ValidatePeHeader(string exePath)
     {
-        Span<byte> header = stackalloc byte[2];
-        using var fs = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (fs.Read(header) != 2 || header[0] != (byte)'M' || header[1] != (byte)'Z')
-            throw new InvalidOperationException("非 PE 可执行文件");
+        using var file = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var pe = new PEReader(file);
+        if (pe.PEHeaders.CoffHeader.Machine != Machine.Amd64 || pe.PEHeaders.PEHeader?.Magic != PEMagic.PE32Plus)
+            throw new InvalidOperationException("更新包必须包含 Windows x64 可执行文件");
     }
 
     public static UpdateInstallPlan BuildPlan(

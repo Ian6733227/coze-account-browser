@@ -46,7 +46,7 @@ public static class UpdateNativeInstaller
         var identityPath = Path.Combine(appDir, "app-identity.json");
         var identity = JsonSerializer.Deserialize<AppIdentity>(File.ReadAllText(identityPath), UpdateJson.Identity)
             ?? throw new InvalidOperationException("身份无效");
-        var exe = Directory.GetFiles(appDir, "*.exe", SearchOption.TopDirectoryOnly).Single();
+        var exe = Path.Combine(appDir, FindMainExe(appDir));
         var exeHash = SHA256.HashData(File.ReadAllBytes(exe));
         var manifestHash = SHA256.HashData(File.ReadAllBytes(identityPath));
         var attrs = new FileInfo(appDir).Attributes;
@@ -227,8 +227,13 @@ public static class UpdateNativeInstaller
             throw new InvalidOperationException("更新包含不同应用或版本");
     }
 
-    private static string FindMainExe(string appDir) =>
-        Directory.GetFiles(appDir, "*.exe", SearchOption.TopDirectoryOnly).Single();
+    public const string ApplicationExecutable = "智进化AI聚合工作台-原生对照版.exe";
+    private static string FindMainExe(string appDir)
+    {
+        if (!File.Exists(Path.Combine(appDir, ApplicationExecutable)))
+            throw new FileNotFoundException("缺少原生应用可执行文件");
+        return ApplicationExecutable;
+    }
 
     private static string WriteQaNewAppPlan(UpdateInstallPlan plan)
     {

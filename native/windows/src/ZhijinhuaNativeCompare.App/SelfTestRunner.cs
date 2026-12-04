@@ -59,6 +59,9 @@ internal sealed class SelfTestRunner
                 results.Add(new("cold_restart_isolation", isoOk, detail));
                 results.Add(new("cold_restart_saved_storage_cookie", await _form.VerifyColdRestartAsync(), "seeded before previous normal exit, never reset by page"));
                 results.Add(new("popup_preserves_opener_and_container", ready && await _form.VerifyPopupPreservesOpenerAsync(), "same-origin auth-style popup"));
+                var lifecycle = await _form.VerifyPauseAndClearAsync();
+                results.Add(new("pause_releases_view_and_reopens_saved_data", lifecycle.Pause, "temporary WebView2 profile"));
+                results.Add(new("clear_affects_only_target_store", lifecycle.Clear, "temporary WebView2 profile"));
             }
         }
         var code = results.Any(r => !r.Ok) ? 11 : 0;

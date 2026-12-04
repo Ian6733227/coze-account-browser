@@ -48,7 +48,7 @@ public static class UpdateSyntheticQa
     {
         var dir = Path.Combine(ownedRoot, $"app-{version}");
         Directory.CreateDirectory(dir);
-        var exeName = Path.GetFileName(hostExePath);
+        var exeName = UpdateNativeInstaller.ApplicationExecutable;
         File.Copy(hostExePath, Path.Combine(dir, exeName), true);
         var id = new AppIdentity
         {

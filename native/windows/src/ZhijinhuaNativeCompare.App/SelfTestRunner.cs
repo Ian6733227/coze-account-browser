@@ -78,6 +78,10 @@ internal sealed class SelfTestRunner
                     "all open primary fixture documents show a new navigation time origin"));
                 results.Add(new("attachment_download", await _form.VerifyAttachmentDownloadAsync(),
                     "downloaded attachment bytes match inside the test profile"));
+                var list = await _form.VerifyAccountListOperationsAsync();
+                results.Add(new("sidebar_order_and_number", list.Order, "display order persisted with the original account number"));
+                results.Add(new("hide_preserves_live_account", list.Hidden, "hidden sidebar entry still has an active fixture document"));
+                results.Add(new("clear_then_delete_owned_account", list.Deleted, "only the synthetic target was removed and the current account stayed selected"));
             }
         }
         var code = results.Any(r => !r.Ok) ? 11 : 0;

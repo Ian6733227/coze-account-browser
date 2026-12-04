@@ -247,7 +247,8 @@ final class AppRuntime: BrowserControlState {
 
     func removeClearedAccount(_ id: UUID) throws {
         try store.remove(id: id)
-        if selectedAccountId == id { selectedAccountId = nil }
+        guard selectedAccountId == id || selectedAccountId == nil else { return }
+        selectedAccountId = nil
         if let next = store.orderedAccounts().first(where: { !$0.archived }) { select(accountId: next.id) }
     }
 

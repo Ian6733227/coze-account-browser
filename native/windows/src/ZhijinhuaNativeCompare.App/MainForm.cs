@@ -768,9 +768,9 @@ internal sealed class MainForm : Form
         ChooseTheme(original);
 
         Close();
-        var minimized = !Visible && !IsDisposed;
+        var minimized = !base.Visible && !IsDisposed;
         RestoreFromTray();
-        var restored = minimized && Visible && WindowState == FormWindowState.Normal;
+        var restored = minimized && base.Visible && WindowState == FormWindowState.Normal;
 
         using var help = new HelpForm(_paths.Root);
         help.Show(this);
@@ -967,19 +967,55 @@ internal sealed class MainForm : Form
             var account = _store.Get(id);
             if (MessageBox.Show(this, $"删除 #{_store.AccountNumber(id)} {account.Name}？", "确认", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
                 return;
-            var session = SessionFor(_store.Get(id));
-            await session.ClearProfileAsync();
-            _sessions.Remove(id);
-            _store.Remove(id);
-            if (_selected == id) _selected = _store.OrderedAccounts().FirstOrDefault(a => !a.Archived)?.Id;
-            if (_selected != null) await SelectAccountAsync(_selected.Value, fromSidebar: false);
-            else ReloadSidebar();
+            await DeleteConfirmedAccountAsync(id);
         }
         catch (Exception ex)
         {
             MessageBox.Show(this, "清除失败，条目保留：" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally { SetBusy(false); }
+    }
+
+    private async Task DeleteConfirmedAccountAsync(Guid id)
+    {
+        var session = SessionFor(_store.Get(id));
+        await session.ClearProfileAsync();
+        _sessions.Remove(id);
+        _store.Remove(id);
+        if (_selected == id)
+        {
+            _selected = _store.OrderedAccounts().FirstOrDefault(a => !a.Archived)?.Id;
+            if (_selected != null)
+            {
+                await SelectAccountAsync(_selected.Value, fromSidebar: false);
+                return;
+            }
+        }
+        ReloadSidebar();
+    }
+
+    internal async Task<(bool Order, bool Hidden, bool Deleted)> VerifyAccountListOperationsAsync()
+    {
+        if (!_launch.SelfTest) return (false, false, false);
+        var current = _selected;
+        var before = _store.OrderedAccounts().Select(a => a.Id).ToArray();
+        var target = before.First(id => id != current);
+        var number = _store.AccountNumber(target);
+        _store.MoveSidebarAccount(target, before[0] == target ? "down" : "up", false, current);
+        ReloadSidebar();
+        var saved = new AccountStore(_paths, _config);
+        var order = !saved.OrderedAccounts().Select(a => a.Id).SequenceEqual(before) && saved.AccountNumber(target) == number;
+        _store.ToggleArchive(target);
+        ReloadSidebar();
+        var hidden = _sidebar.Items.Cast<ListViewItem>().All(item => !Equals(item.Tag, target)) &&
+            _sessions.TryGetValue(target, out var session) && session.IsRunning;
+
+        SetBusy(true);
+        try { await DeleteConfirmedAccountAsync(target); }
+        finally { SetBusy(false); }
+        var after = new AccountStore(_paths, _config).Accounts.Select(a => a.Id).ToHashSet();
+        return (order, hidden, after.SetEquals(before.Where(id => id != target)) && _selected == current &&
+            !_sessions.ContainsKey(target));
     }
 
     private void ShowMoreMenu(Control anchor)

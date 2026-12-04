@@ -104,6 +104,7 @@ import NativeCompareCore
             try await exercisePauseAndClear(accounts[0], unaffected: accounts[1])
             try await exerciseRefreshAll(accounts)
             try await exerciseDownload(accounts[0])
+            try await exerciseAccountList(accounts)
         }
     }
 
@@ -318,6 +319,32 @@ import NativeCompareCore
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         record("attachment_download", false, "expected bytes were not saved")
+    }
+
+    private func exerciseAccountList(_ accounts: [AccountRecord]) async throws {
+        guard accounts.count >= 3 else { return }
+        let current = runtime.selectedAccountId
+        guard let target = accounts.first(where: { $0.id != current }) else { return }
+        let before = runtime.store.orderedAccounts().map(\.id)
+        let number = runtime.store.accountNumber(for: target.id)
+        let direction = before.first == target.id ? "down" : "up"
+        try runtime.store.moveSidebarAccount(id: target.id, direction: direction, showArchived: false, selected: current)
+        let saved = try AccountStore(paths: paths, config: runtime.config)
+        record("sidebar_order_and_number", saved.orderedAccounts().map(\.id) != before && saved.accountNumber(for: target.id) == number,
+               "display reorder saved while the fixture account number stayed stable")
+
+        try runtime.store.toggleArchive(id: target.id)
+        record("hide_preserves_live_account", (try runtime.store.get(target.id)).archived && runtime.sessionById(target.id)?.isRunning == true,
+               "hiding the row left its fixture page running")
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            runtime.clearAccountData(id: target.id) { continuation.resume(with: $0) }
+        }
+        try runtime.removeClearedAccount(target.id)
+        let after = try AccountStore(paths: paths, config: runtime.config).accounts
+        record("clear_then_delete_owned_account", Set(after.map(\.id)) == Set(before.filter { $0 != target.id }) &&
+               runtime.selectedAccountId == current && runtime.sessionById(target.id) == nil,
+               "only the selected synthetic deletion target was removed and the current account stayed selected")
     }
 
     private func executable(_ args: [String]) async throws -> (Int32, [String: Any]) {

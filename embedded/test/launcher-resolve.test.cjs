@@ -2,6 +2,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const fs = require('node:fs');
 const { portableRootFromModuleDir } = require('../src/launcher-resolve.cjs');
 
 test('portable root resolves from resources/app/bin depth', () => {

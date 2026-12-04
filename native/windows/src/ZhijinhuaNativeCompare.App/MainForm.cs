@@ -56,7 +56,7 @@ internal sealed class MainForm : Form
         _control = new ControlPipeServer(paths, token, DispatchOnUi);
         _control.Start();
         FormClosing += OnFormClosing;
-        Shown += async (_, _) => await OnShownAsync();
+        Shown += async (_, _) => await GuardedStartupAsync();
         _tray.Icon = SystemIcons.Application;
         _tray.Text = config.Identity.DisplayName;
         _tray.Visible = true;
@@ -69,6 +69,18 @@ internal sealed class MainForm : Form
     }
 
     private bool _allowClose;
+
+    private async Task GuardedStartupAsync() {
+        try { await OnShownAsync(); }
+        catch (Exception error) {
+            Environment.ExitCode = 1;
+            if (_launch.Synthetic) {
+                var path = _launch.QaManifest ?? Path.Combine(_paths.Root, "startup-error.json");
+                AtomicWrite.WriteText(path, JsonSerializer.Serialize(new { exitCode = 1, results = new[] { new { caseName = "startup", ok = false, detail = error.Message } } }));
+            } else { MessageBox.Show(this, error.Message, "原生对照版启动未完成"); }
+            _allowClose = true; Close();
+        }
+    }
 
     private async Task OnShownAsync()
     {
@@ -84,9 +96,8 @@ internal sealed class MainForm : Form
             var manifest = _launch.QaManifest ?? Path.Combine(_paths.Root, "self-test-results.json");
             var code = await new SelfTestRunner(this, _paths, manifest, _launch).RunAsync();
             _allowClose = true;
-            ShutdownReceiptWriter.Write(_paths, _shutdownNonce);
-            Close();
             Environment.ExitCode = code;
+            Close();
         }
     }
 
@@ -122,9 +133,9 @@ internal sealed class MainForm : Form
         _platformFilter.SelectedIndexChanged += (_, _) => { _store.SetPlatformView(CurrentPlatformView()); ReloadSidebar(); };
         var sideHeader = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34, WrapContents = false };
         sideHeader.Controls.AddRange(new Control[] { _themeBox, _refreshBox, _showHidden });
-        var refreshBtn = new Button { Text = "刷新", Width = 48, Height = 24 };
+        var refreshBtn = new Button { Text = "↻", AccessibleName = "全部刷新", Width = 24, Height = 24, Margin = Padding.Empty };
         refreshBtn.Click += (_, _) => RefreshAllOpen();
-        var moreBtn = new Button { Text = "更多", Width = 48, Height = 24 };
+        var moreBtn = new Button { Text = "⋯", AccessibleName = "更多", Width = 24, Height = 24, Margin = Padding.Empty };
         moreBtn.Click += (_, e) => ShowMoreMenu(moreBtn);
         var sideFooter = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 30, WrapContents = false };
         sideFooter.Controls.Add(refreshBtn);
@@ -132,7 +143,7 @@ internal sealed class MainForm : Form
         var sidePanel = new Panel { Dock = DockStyle.Fill };
         sidePanel.Controls.Add(_sidebar);
         sidePanel.Controls.Add(sideFooter);
-        sidePanel.Controls.Add(sideHeader);
+        // Theme/refresh/show-hidden controls are reachable from More, including compact mode.
         _split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth + 8 : 220 };
         _split.Panel1.Controls.Add(sidePanel);
         _split.Panel2.Controls.Add(_webHost);
@@ -456,6 +467,25 @@ internal sealed class MainForm : Form
         return (true, string.Join(",", parts));
     }
 
+    internal async Task SeedColdRestartAsync() {
+        if (!_launch.SelfTest) throw new InvalidOperationException("仅限合成自检");
+        var markers = new Dictionary<string, string>();
+        foreach (var account in _store.Accounts.Where(a => !a.Archived && !_store.IsPaused(a.Id))) {
+            var value = Guid.NewGuid().ToString("N"); markers[account.Id.ToString()] = value;
+            await _sessions[account.Id].WritePersistenceProbeAsync(value);
+        }
+        AtomicWrite.WriteText(Path.Combine(_paths.Root, "cold-restart-probes.json"), JsonSerializer.Serialize(markers));
+    }
+    internal async Task<bool> VerifyColdRestartAsync() {
+        if (!_launch.SelfTest) throw new InvalidOperationException("仅限合成自检");
+        var markers = JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(Path.Combine(_paths.Root, "cold-restart-probes.json")))!;
+        if (markers.Count != _store.Accounts.Count(a => !a.Archived && !_store.IsPaused(a.Id))) return false;
+        foreach (var marker in markers) {
+            if (!_sessions.TryGetValue(Guid.Parse(marker.Key), out var session) || !await session.VerifyPersistenceProbeAsync(marker.Value)) return false;
+        }
+        return true;
+    }
+
     public string QaBenchStatusJson()
     {
         var metrics = _sessions.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value.Qa);
@@ -475,7 +505,7 @@ internal sealed class MainForm : Form
         return JsonSerializer.Serialize(new { qaOnly = true, processes, accounts = metrics });
     }
 
-    private void SetBusy(bool busy)
+    internal void SetBusy(bool busy)
     {
         _busy = busy;
         _overlay.Visible = busy;
@@ -730,9 +760,35 @@ internal sealed class MainForm : Form
 
     private void ShowMoreMenu(Control anchor)
     {
+        if (_busy) return;
         var menu = new ContextMenuStrip();
-        menu.Items.Add("帮助", null, (_, _) => { SetBusy(true); try { new HelpForm().ShowDialog(this); } finally { SetBusy(false); } });
-        menu.Items.Add("检查更新", null, (_, _) => MessageBox.Show(UpdateVerifier.FeedPublished() ? "原生通道已配置。" : "原生更新尚未发布。"));
+        menu.Items.Add(_store.Ui.SidebarCollapsed ? "展开账号栏" : "收起账号栏", null, (_, _) => {
+            _store.SetSidebarCollapsed(!_store.Ui.SidebarCollapsed);
+            if (_split != null) _split.SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth + 8 : 220;
+            ReloadSidebar();
+        });
+        var themes = new ToolStripMenuItem("主题");
+        foreach (var theme in _themesOrdered) {
+            var choice = new ToolStripMenuItem(theme.Label) { Checked = _store.Ui.Theme == theme.Id };
+            choice.Click += (_, _) => { _store.SetTheme(theme.Id); ApplyTheme(); }; themes.DropDownItems.Add(choice);
+        }
+        menu.Items.Add(themes);
+        var timer = new ToolStripMenuItem("定时刷新");
+        foreach (var minutes in new[] { 0, 15, 30, 60, 1440 }) {
+            var choice = new ToolStripMenuItem(minutes == 0 ? "关闭" : $"每{minutes}分钟") { Checked = _store.Ui.RefreshMinutes == minutes };
+            choice.Click += (_, _) => { _store.SetRefreshMinutes(minutes); ScheduleRefreshTimer(); }; timer.DropDownItems.Add(choice);
+        }
+        menu.Items.Add(timer);
+        menu.Items.Add(_store.Ui.ShowArchived ? "不显示隐藏账号" : "显示隐藏账号", null, (_, _) => { _store.SetShowArchived(!_store.Ui.ShowArchived); ReloadSidebar(); });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("帮助与视频教程", null, (_, _) => { SetBusy(true); try { new HelpForm(_paths.Root).ShowDialog(this); } finally { SetBusy(false); } });
+        var tools = new ToolStripMenuItem("其他工具（可选）");
+        foreach (var tool in new[] { ("软件目录", "https://soft.jiunai.tech/"), ("远程显示", "https://soft.jiunai.tech/mac-remote-display/"), ("显示控制", "https://soft.jiunai.tech/mac-display-control/") }) {
+            tools.DropDownItems.Add(tool.Item1, null, (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(tool.Item2) { UseShellExecute = true }));
+        }
+        menu.Items.Add(tools);
+        menu.Items.Add("检查更新", null, (_, _) => MessageBox.Show(UpdateVerifier.FeedPublished() ? "原生通道已配置。" : "原生对照版更新尚未发布。"));
+        menu.Items.Add(new ToolStripMenuItem("久耐统一登录（预留）") { Enabled = false });
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 

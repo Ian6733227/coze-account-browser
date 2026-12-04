@@ -6,8 +6,10 @@ internal static class SyntheticFixtureRegistry
 {
     public static string MarkerPath(string dataRoot) => Path.Combine(dataRoot, "fixture-base-url.marker");
 
-    public static void Write(string dataRoot, string baseUrl, int pid) =>
+    public static void Write(string dataRoot, string baseUrl, int pid) {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.Scheme != "http" || uri.Host != "127.0.0.1" || uri.Port < 1024 || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0 || uri.AbsolutePath != "/") throw new InvalidOperationException("测试源必须是本次本地服务");
         File.WriteAllText(MarkerPath(dataRoot), JsonSerializer.Serialize(new { baseUrl, pid, at = DateTimeOffset.UtcNow.ToUnixTimeSeconds() }) + "\n");
+    }
 
     public static string? ReadExistingBaseUrl(string dataRoot)
     {

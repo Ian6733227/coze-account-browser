@@ -16,6 +16,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             let config = try SharedConfig.load()
             let launch = LaunchConfiguration.shared
+            if launch.synthetic || launch.selfTest {
+                guard launch.dataRoot != nil, (Bundle.main.bundleIdentifier ?? "").hasPrefix(config.identity.bundleId + ".qa.") else {
+                    throw NSError(domain: "NativeQA", code: 1, userInfo: [NSLocalizedDescriptionKey: "自检必须使用独立测试包和指定的新资料目录"])
+                }
+            }
             let root = launch.dataRoot ?? DataPaths.defaultRoot(identity: config.identity)
             let paths = try DataPaths(root: root, identity: config.identity)
             try paths.ensureRoot()

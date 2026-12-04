@@ -9,7 +9,8 @@ final class HelpWindowController: NSWindowController, NSWindowDelegate {
         window.title = "使用帮助"
         window.delegate = self
         guard let file = AppResourceLocator.helpIndexURL() else { return }
-        let web = WKWebView(frame: window.contentView!.bounds)
+        let configuration = WKWebViewConfiguration(); configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: window.contentView!.bounds, configuration: configuration)
         web.autoresizingMask = [.width, .height]
         web.loadFileURL(file, allowingReadAccessTo: file.deletingLastPathComponent())
         window.contentView?.addSubview(web)

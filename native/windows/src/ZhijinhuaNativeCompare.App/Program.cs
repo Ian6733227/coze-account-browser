@@ -22,15 +22,16 @@ internal static class Program
         var root = launch.DataRoot ?? DataPaths.DefaultRoot(config.Identity);
         try
         {
-            if (launch.SelfTest)
+            if (launch.Synthetic)
             {
+                if (launch.DataRoot == null) throw new InvalidOperationException("合成模式必须指定独立测试目录");
                 var marker = Path.Combine(root, "self-test.marker");
                 if (!File.Exists(marker))
                     throw new InvalidOperationException("自检需要带 self-test.marker 的自有资料目录。");
             }
             if (launch.FixtureOnly)
             {
-                Directory.CreateDirectory(root);
+                var fixturePaths = new DataPaths(root, config.Identity); fixturePaths.EnsureRoot();
                 File.WriteAllText(Path.Combine(root, "self-test.marker"), "fixture-host\n");
                 using var server = new SyntheticFixtureServer();
                 server.Start();
@@ -63,7 +64,7 @@ internal static class Program
         catch (Exception ex)
         {
             Environment.ExitCode = 1;
-            if (!launch.SelfTest) MessageBox.Show(ex.Message, config.Identity.DisplayName);
+            if (!launch.Synthetic) MessageBox.Show(ex.Message, config.Identity.DisplayName);
         }
     }
 }

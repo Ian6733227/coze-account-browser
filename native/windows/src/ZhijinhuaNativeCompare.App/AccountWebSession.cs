@@ -349,6 +349,18 @@ internal sealed class AccountWebSession
         return cookies.FirstOrDefault(c => c.Name == "fixture_account")?.Value;
     }
 
+    internal async Task WritePersistenceProbeAsync(string value) {
+        if (!_synthetic || ActiveView?.CoreWebView2 is not { } web) throw new InvalidOperationException("仅限合成页面");
+        var text = System.Text.Json.JsonSerializer.Serialize(value);
+        await web.ExecuteScriptAsync("localStorage.setItem('cold-restart-proof'," + text + ");document.cookie='cold_restart='+encodeURIComponent(" + text + ")+';path=/;max-age=86400;SameSite=Lax'");
+    }
+    internal async Task<bool> VerifyPersistenceProbeAsync(string value) {
+        if (!_synthetic || ActiveView?.CoreWebView2 is not { } web) return false;
+        var stored = await ReadStorageKeyAsync("cold-restart-proof");
+        var cookies = await web.CookieManager.GetCookiesAsync(ActiveView!.Source.ToString());
+        return stored == value && cookies.Any(c => c.Name == "cold_restart" && c.Value == value);
+    }
+
     public async Task<(string Name, string Avatar)?> ReadProfileAsync(string script)
     {
         var view = ActiveView;
@@ -394,6 +406,8 @@ internal sealed class AccountQaMetrics
 
 internal sealed class ShortcutWebView2 : WebView2
 {
+    [System.ComponentModel.Browsable(false)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public Func<Keys, bool>? DispatchShortcut { get; set; }
     protected override bool ProcessCmdKey(ref Message message, Keys keyData) =>
         DispatchShortcut?.Invoke(keyData) == true || base.ProcessCmdKey(ref message, keyData);

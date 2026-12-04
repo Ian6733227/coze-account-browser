@@ -79,6 +79,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet test tests/ZhijinhuaNativeCompare.Core.Tests/ZhijinhuaNativeCompare.Core.Tests.csproj -c Release --no-build --logger "trx;LogFileName=core.trx" 2>&1 | Tee-Object ../ci-logs/dotnet-test.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Packaged Windows synthetic smoke (not Win10/11 device acceptance)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $qaRoot = Join-Path $env:RUNNER_TEMP ('native-win-smoke-' + [guid]::NewGuid().ToString('N'))
+          & ./scripts/integration-harness.ps1 -DataRoot $qaRoot 2>&1 | Tee-Object ../ci-logs/windows-synthetic-smoke.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Save build logs and resolved locks
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -88,3 +94,6 @@ jobs:
             native/ci-logs/**
             native/windows/**/packages.lock.json
             native/windows/**/TestResults/**
+            ${{ runner.temp }}/native-win-smoke-*/self-test-phase*.json
+            ${{ runner.temp }}/native-win-smoke-*/startup-error.json
+            ${{ runner.temp }}/native-win-smoke-*/ownership-manifest.json

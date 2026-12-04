@@ -1,57 +1,54 @@
-param([string]$DataRoot = "$env:TEMP\native-compare-harness-$PID")
-$ErrorActionPreference = "Stop"
+param([string]$DataRoot = (Join-Path $env:TEMP ("native-compare-harness-" + [guid]::NewGuid().ToString('N'))))
+$ErrorActionPreference = 'Stop'
+if (Test-Path $DataRoot) { throw 'Refusing preexisting test root' }
+New-Item -ItemType Directory $DataRoot | Out-Null
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$runId = "win-harness-$PID"
-$dist = & "$root/scripts/build.ps1" -DistId $runId
-$exe = Join-Path $dist "app/智进化AI聚合工作台-原生对照版.exe"
-$cli = Join-Path $dist "cli/zhijinhua-native-compare.exe"
+$dist = & "$root/scripts/build.ps1" -DistId ("win-harness-" + [guid]::NewGuid().ToString('N'))
+$exe = Join-Path $dist 'app/智进化AI聚合工作台-原生对照版.exe'
+$cli = Join-Path $dist 'cli/zhijinhua-native-compare.exe'
 $env:NATIVE_COMPARE_APP_EXE = $exe
-New-Item -ItemType Directory -Force -Path $DataRoot | Out-Null
-"owned-by=harness-$PID" | Set-Content (Join-Path $DataRoot "self-test.marker")
-@{ runId = $runId; paths = @($DataRoot); synthetic = $true } | ConvertTo-Json | Set-Content (Join-Path $DataRoot "ownership-manifest.json")
-$manifest = Join-Path $DataRoot "self-test-results.json"
-$stopSignal = Join-Path $DataRoot "fixture-stop.signal"
-if (Test-Path $stopSignal) { Remove-Item $stopSignal -Force }
-$fixture = Start-Process -FilePath $exe -ArgumentList @("--fixture-only", "--data-root", $DataRoot) -PassThru
-$deadline = (Get-Date).AddSeconds(30)
-$baseUrl = $null
-while ((Get-Date) -lt $deadline) {
-  $marker = Join-Path $DataRoot "fixture-base-url.marker"
-  if (Test-Path $marker) {
-    $baseUrl = (Get-Content $marker -Raw | ConvertFrom-Json).baseUrl
-    if ($baseUrl) { break }
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [System.Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($sid); $acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+Set-Acl -Path $DataRoot -AclObject $acl
+function Write-OwnedFile([string]$Path, [string]$Text) {
+  [System.IO.File]::WriteAllText($Path, $Text)
+  $fileAcl = [System.Security.AccessControl.FileSecurity]::new()
+  $fileAcl.SetOwner($sid); $fileAcl.SetAccessRuleProtection($true, $false)
+  $fileAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+  Set-Acl -Path $Path -AclObject $fileAcl
+}
+Write-OwnedFile (Join-Path $DataRoot 'self-test.marker') "owned-native-qa"
+Write-OwnedFile (Join-Path $DataRoot 'ownership-manifest.json') (@{ root = $DataRoot; synthetic = $true; scope = 'native-comparison-ci'; createdAt = [DateTimeOffset]::UtcNow.ToString('o') } | ConvertTo-Json)
+function Start-OwnedApp([string[]]$Arguments) {
+  $info = [System.Diagnostics.ProcessStartInfo]::new($exe)
+  $info.UseShellExecute = $false
+  foreach ($word in $Arguments) { $info.ArgumentList.Add($word) }
+  return [System.Diagnostics.Process]::Start($info)
+}
+$fixture = Start-OwnedApp -Arguments @('--fixture-only','--data-root',$DataRoot)
+$stop = Join-Path $DataRoot 'fixture-stop.signal'
+try {
+  $deadline = [DateTime]::UtcNow.AddSeconds(30); $baseUrl = $null
+  while ([DateTime]::UtcNow -lt $deadline) {
+    $marker = Join-Path $DataRoot 'fixture-base-url.marker'
+    if (Test-Path $marker) { $baseUrl = (Get-Content $marker -Raw | ConvertFrom-Json).baseUrl; if ($baseUrl) { break } }
+    if ($fixture.HasExited) { throw "fixture host exited $($fixture.ExitCode)" }
+    Start-Sleep -Milliseconds 200
   }
-  Start-Sleep -Milliseconds 200
-}
-if (-not $baseUrl) {
-  if (-not $fixture.HasExited) { $fixture.CloseMainWindow() | Out-Null }
-  throw "fixture server failed to publish base URL"
-}
-function Invoke-SelfTest([int]$Phase, [string]$OutManifest) {
-  $argList = @(
-    "--self-test-root", $DataRoot,
-    "--synthetic",
-    "--self-test",
-    "--self-test-phase", "$Phase",
-    "--fixture-base-url", $baseUrl,
-    "--qa-manifest", $OutManifest
-  )
-  $p = Start-Process -FilePath $exe -ArgumentList $argList -PassThru -Wait
-  if (-not (Test-Path $OutManifest)) { throw "Missing manifest $OutManifest" }
-  $doc = Get-Content $OutManifest -Raw | ConvertFrom-Json
-  if ($null -eq $doc.results) { throw "manifest missing results" }
-  foreach ($c in $doc.results) {
-    if (-not $c.ok) { throw "Case failed: $($c.caseName) $($c.detail)" }
+  if (-not $baseUrl) { throw 'No loopback fixture ready' }
+  foreach ($phase in @(0,1,2)) {
+    $manifest = Join-Path $DataRoot "self-test-phase$phase.json"
+    $process = Start-OwnedApp -Arguments @('--self-test-root',$DataRoot,'--synthetic','--self-test','--self-test-phase',"$phase",'--fixture-base-url',$baseUrl,'--qa-manifest',$manifest)
+    if (-not $process.WaitForExit(180000)) { throw 'Native synthetic test timeout; not accepted' }
+    if ($process.ExitCode -ne 0) { throw "Native phase $phase exited $($process.ExitCode)" }
+    if (-not (Test-Path $manifest)) { throw 'Missing native results' }
+    $report = Get-Content $manifest -Raw | ConvertFrom-Json
+    if (-not $report.results -or @($report.results | Where-Object { $_.ok -ne $true }).Count -gt 0) { throw "Native phase $phase cases failed" }
   }
-  return [int]$p.ExitCode
+} finally {
+  Write-OwnedFile $stop 'stop'
+  if (-not $fixture.WaitForExit(15000)) { Write-Error 'Owned fixture did not exit normally' }
 }
-$code0 = Invoke-SelfTest -Phase 0 -OutManifest (Join-Path $DataRoot "self-test-phase0.json")
-$code1 = Invoke-SelfTest -Phase 1 -OutManifest (Join-Path $DataRoot "self-test-phase1.json")
-$code2 = Invoke-SelfTest -Phase 2 -OutManifest $manifest
-if ($code0 -ne 0 -or $code1 -ne 0 -or $code2 -ne 0) { throw "Self-test exit codes phase0=$code0 phase1=$code1 phase2=$code2" }
-& $cli --data-root $DataRoot status | Out-Null
-"stop" | Set-Content $stopSignal
-$fixture.WaitForExit(15000) | Out-Null
-if (-not $fixture.HasExited) { throw "fixture host did not exit gracefully" }
-Write-Host "Windows harness done."
-exit 0
+Write-Host "Scoped native Windows synthetic smoke completed; root $DataRoot (retained)"

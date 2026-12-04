@@ -1,10 +1,11 @@
 using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Web.WebView2.Core;
 
 namespace Zhijinhua.NativeCompare.App;
 
 internal sealed class HelpForm : Form
 {
-    public HelpForm()
+    public HelpForm(string dataRoot)
     {
         Text = "使用帮助";
         Width = 900;
@@ -14,7 +15,8 @@ internal sealed class HelpForm : Form
         Controls.Add(web);
         Shown += async (_, _) =>
         {
-            await web.EnsureCoreWebView2Async();
+            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataRoot, "HelpWebView"));
+            await web.EnsureCoreWebView2Async(environment);
             var path = Path.Combine(AppContext.BaseDirectory, "Resources", "help", "index.html");
             if (File.Exists(path)) web.CoreWebView2!.Navigate($"file:///{path.Replace('\\', '/')}");
         };

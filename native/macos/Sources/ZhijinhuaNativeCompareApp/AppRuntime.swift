@@ -232,21 +232,35 @@ final class AppRuntime: BrowserControlState {
 
     func clearAccountData(id: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
         guard store.accounts.contains(where: { $0.id == id }) else { completion(.failure(StoreError.notFound)); return }
-        sessions[id]?.teardown()
-        sessions.removeValue(forKey: id)
-        WKWebsiteDataStore.remove(forIdentifier: id) { error in
-            if let error { completion(.failure(error)) }
-            else { completion(.success(())) }
+        let session = sessions.removeValue(forKey: id)
+        session?.teardown()
+        // WebKit can retain a closing web view and its store during native callbacks.
+        // Clear the contents of this identified profile even while WebKit retains it.
+        let dataStore = WKWebsiteDataStore(forIdentifier: id)
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        dataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {
+            dataStore.httpCookieStore.getAllCookies { cookies in
+                dataStore.fetchDataRecords(ofTypes: types) { records in
+                    if cookies.isEmpty && records.isEmpty {
+                        completion(.success(()))
+                    } else {
+                        completion(.failure(NSError(domain: "NativeCompare.AccountData", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "该账号仍有网页资料，清除未完成。"])))
+                    }
+                }
+            }
         }
     }
 
     func syncProfile(for accountId: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
         guard let account = try? store.get(accountId), let session = sessions[accountId] else { completion(.failure(StoreError.notFound)); return }
         let platform = account.platform ?? "coze"
-        session.syncProfile(platform: platform, synthetic: synthetic) { [weak self] name, avatarURL in
-            guard let self, let current = try? self.store.get(accountId), let name, !name.isEmpty else { completion(.success(())); return }
-            let save: (String?) -> Void = { [weak self] avatar in
-                guard let self, let latest = try? self.store.get(accountId) else { completion(.failure(StoreError.notFound)); return }
+        session.syncProfile(platform: platform, synthetic: synthetic) { [weak self, weak session] name, avatarURL in
+            guard let self, let session, self.sessions[accountId] === session,
+                  let current = try? self.store.get(accountId), let name, !name.isEmpty else { completion(.success(())); return }
+            let save: (String?) -> Void = { [weak self, weak session] avatar in
+                guard let self, let session, self.sessions[accountId] === session,
+                      let latest = try? self.store.get(accountId) else { completion(.success(())); return }
                 do {
                     try self.store.profile(id: accountId, name: name, avatar: avatar ?? latest.profile.avatar)
                     self.windowController?.reloadChrome(); completion(.success(()))

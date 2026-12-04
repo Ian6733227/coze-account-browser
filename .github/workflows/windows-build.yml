@@ -13,6 +13,7 @@ permissions:
 jobs:
   windows-x64:
     runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: embedded
@@ -34,7 +35,8 @@ jobs:
       - name: Native synthetic check
         run: node scripts/windows-native-check.cjs
       - name: Upload artifacts
-        uses: actions/upload-artifact@b5a5209003602a086cfda21db0e423f3b9b8c0fe
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zhijinhua-windows-x64-candidate
           path: |

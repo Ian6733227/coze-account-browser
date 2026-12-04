@@ -1,7 +1,7 @@
 'use strict';
 const {shellEnv}=require('./windows-shell.cjs');
 // Detached Windows update bootstrap — runs outside the portable folder to avoid exe locks.
-const fs = require('node:fs');
+const fs = require('./physical-fs.cjs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {execFileSync, spawn} = require('node:child_process');

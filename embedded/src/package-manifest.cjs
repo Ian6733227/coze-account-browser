@@ -1,5 +1,5 @@
 'use strict';
-const fs = require('node:fs');
+const fs = require('./physical-fs.cjs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 

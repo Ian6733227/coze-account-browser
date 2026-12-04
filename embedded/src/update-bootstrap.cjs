@@ -1,5 +1,5 @@
 'use strict';
-const fs = require('node:fs');
+const fs = require('./physical-fs.cjs');
 const path = require('node:path');
 const { windowsExe } = require('./branding.cjs');
 const { updateBootstrapRoot, secureMkdir } = require('./platform.cjs');
@@ -28,7 +28,7 @@ function copyRuntimeTree(sourcePortable, destRuntime) {
 
 function helperModules() {
   return ['update-helper.cjs', 'update-helper-win.cjs', 'update-helper-darwin.cjs',
-    'update-protocol.cjs', 'branding.cjs', 'platform.cjs', 'package-manifest.cjs', 'pe-verify.cjs', 'windows-archive.cjs', 'windows-shell.cjs', 'update-public-key.pem'];
+    'update-protocol.cjs', 'branding.cjs', 'platform.cjs', 'package-manifest.cjs', 'pe-verify.cjs', 'windows-archive.cjs', 'windows-shell.cjs', 'physical-fs.cjs', 'update-public-key.pem'];
 }
 
 function prepareBootstrapWork({ portableRoot, srcDir }) {

@@ -35,6 +35,16 @@ exports.run = async ({ app, win, browser, store, root, control }) => {
     browser.openStartupAccounts();
     assert.ok(store.accounts.filter(a => !a.archived).length >= 5);
     assert.equal((await cli('accounts')).accounts.length, store.accounts.length);
+    const bin = path.join(__dirname,'../bin');
+    const psQuote = value => "'" + value.replace(/'/g,"''") + "'";
+    const wrapperEnv=require('../src/windows-shell.cjs').shellEnv();
+    delete wrapperEnv.ELECTRON_RUN_AS_NODE;
+    const cmdReply=await execute('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+      `& ${psQuote(path.join(bin,'coze-browser.cmd'))} status --data-root ${psQuote(root)};exit $LASTEXITCODE`],{env:wrapperEnv,timeout:30000});
+    assert.equal(JSON.parse(cmdReply.stdout).ok,true);
+    const psReply=await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',path.join(bin,'coze-browser.ps1'),'status','--data-root',root],{env:wrapperEnv,timeout:30000});
+    assert.equal(JSON.parse(psReply.stdout).ok,true);
+
     const selected = (await cli('status')).selected;
     await cli('switch', '2');
     assert.notEqual((await cli('status')).selected, selected);
@@ -45,7 +55,6 @@ exports.run = async ({ app, win, browser, store, root, control }) => {
     browser.setSidebarCollapsed(true);
     await until(async () => await win.webContents.executeJavaScript('document.body.classList.contains("sidebar-collapsed")'), 'compact footer');
     assert.equal(browser.attached.getBounds().x, COMPACT_LEFT);
-    const before = win.isMinimized();
     win.close();
     await until(() => win.isMinimized(), 'X minimizes');
     assert.equal((await cli('status')).selected, browser.selected);

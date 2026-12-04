@@ -58,3 +58,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-native-check
 清理：仅删除脚本创建的 `%TEMP%\coze-win-accept-*` 与本地 `embedded/dist`（如需要）。
 
 **说明：** `update-win-sim.test.cjs` 仅在 Windows 执行，Mac 会明确跳过；它用合成密钥和测试程序验证压缩包篡改拒绝、替换与回退。Wine 不构成 Windows 验收。
+## 后续正式发版准备（本候选未执行）
+
+发布者可使用现有离线签名工具的 `windows-x64` 参数生成独立的 `update-windows-x64.json`。私钥不随程序分发。Windows 元数据默认指向自己的 GitHub Windows 更新 ZIP；官网 Windows feed 尚未上线，不借用 Mac 的下载路径。正式发布需要另行完成发版流程，当前分支和 CI 产物不代表已上架。

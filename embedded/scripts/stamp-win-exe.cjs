@@ -29,7 +29,7 @@ if (require.main === module) {
   stamp(exe, ico).then(() => {
     const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
       `(Get-Item -LiteralPath ${JSON.stringify(exe)}).VersionInfo | Select-Object FileVersion,ProductVersion,ProductName | ConvertTo-Json -Compress`],
-    { encoding: 'utf8' }).trim();
+    { encoding: 'utf8',env:require('../src/windows-shell.cjs').shellEnv() }).trim();
     console.log(out);
   });
 }

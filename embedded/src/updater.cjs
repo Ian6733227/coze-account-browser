@@ -17,7 +17,7 @@ async function extractZip(archive, destination) {
   if (isWin) {
     const quote = value => "'" + value.replace(/'/g, "''") + "'";
     const ps = `Expand-Archive -LiteralPath ${quote(archive)} -DestinationPath ${quote(destination)} -Force`;
-    await execute('powershell.exe', ['-NoProfile', '-Command', ps], {timeout: 180000});
+    await execute('powershell.exe', ['-NoProfile', '-Command', ps], {timeout: 180000,env:require('./windows-shell.cjs').shellEnv()});
     return;
   }
   await execute('/usr/bin/ditto', ['-x', '-k', archive, destination], {timeout: 120000});
@@ -38,7 +38,7 @@ function processStartMarker() {
   if (isWin) {
     return execFileSync('powershell.exe', ['-NoProfile', '-Command',
       `(Get-Process -Id ${process.pid} | Select-Object -ExpandProperty StartTime | Out-String).Trim()`],
-    {encoding: 'utf8', timeout: 15000}).trim();
+    {encoding: 'utf8', timeout: 15000,env:require('./windows-shell.cjs').shellEnv()}).trim();
   }
   return execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'lstart='], {encoding: 'utf8'}).trim();
 }
@@ -140,7 +140,8 @@ class Updater {
     fs.accessSync(path.dirname(isWin ? this.appPath : this.appPath), fs.constants.W_OK);
     const appParent = isWin ? path.dirname(this.appPath) : path.dirname(this.appPath);
     const stage = fs.mkdtempSync(path.join(appParent, '.ai-workbench-update-'));
-    secureChmod(stage, 0o700);
+    if (isWin) require('./windows-private.cjs').check(stage, true);
+    else secureChmod(stage, 0o700);
     const incoming = incomingBundlePath(stage);
     this.change({phase:'downloading', message:'正在下载 ' + data.version + '…'});
     const preferred = this.state.resolvedSource === 'github' ? 'github.com' : 'soft.jiunai.tech';

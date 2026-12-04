@@ -28,12 +28,14 @@ function copyRuntimeTree(sourcePortable, destRuntime) {
 
 function helperModules() {
   return ['update-helper.cjs', 'update-helper-win.cjs', 'update-helper-darwin.cjs',
-    'update-protocol.cjs', 'branding.cjs', 'platform.cjs', 'package-manifest.cjs', 'pe-verify.cjs', 'windows-archive.cjs', 'update-public-key.pem'];
+    'update-protocol.cjs', 'branding.cjs', 'platform.cjs', 'package-manifest.cjs', 'pe-verify.cjs', 'windows-archive.cjs', 'windows-shell.cjs', 'update-public-key.pem'];
 }
 
 function prepareBootstrapWork({ portableRoot, srcDir }) {
   const bootstrapRoot = updateBootstrapRoot();
+  const exists = fs.existsSync(bootstrapRoot);
   secureMkdir(bootstrapRoot);
+  if (process.platform === 'win32') require('./windows-private.cjs').check(bootstrapRoot, !exists);
   const work = fs.mkdtempSync(path.join(bootstrapRoot, 'run-'));
   const runtimeDir = path.join(work, 'runtime');
   const bootstrapExe = copyRuntimeTree(portableRoot, runtimeDir);

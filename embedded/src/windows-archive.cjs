@@ -1,4 +1,5 @@
 'use strict';
+const {shellEnv}=require('./windows-shell.cjs');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
@@ -18,7 +19,7 @@ function archiveManifestHash(archive, data) {
     `$s=$entries[0].Open();$m=New-Object System.IO.MemoryStream;try{$s.CopyTo($m);[Convert]::ToBase64String($m.ToArray())}finally{$s.Dispose();$m.Dispose()}` +
     `}finally{$z.Dispose()}`;
   const raw = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
-    { encoding: 'utf8', timeout: 30000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }).trim();
+    { env:shellEnv(), encoding: 'utf8', timeout: 30000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }).trim();
   return crypto.createHash('sha256').update(Buffer.from(raw, 'base64')).digest('hex');
 }
 module.exports = { archiveManifestHash };

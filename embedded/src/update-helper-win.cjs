@@ -1,4 +1,5 @@
 'use strict';
+const {shellEnv}=require('./windows-shell.cjs');
 // Detached Windows update bootstrap — runs outside the portable folder to avoid exe locks.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -137,7 +138,7 @@ function windowsProcessStarted(pid) {
   try {
     const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
       `(Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty StartTime | Out-String).Trim()`],
-    { encoding: 'utf8', timeout: 15000 }).trim();
+    { env:shellEnv(), encoding: 'utf8', timeout: 15000 }).trim();
     return out || null;
   } catch { return null; }
 }

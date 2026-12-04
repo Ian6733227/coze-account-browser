@@ -32,7 +32,7 @@ test('Windows native signed archive rejects tamper, installs and rolls back on r
   await writePortable(target,'2.4.14');await writePortable(incoming,'2.4.15');
   const archive = path.join(stage,'download-0.zip');
   const q = value => "'"+value.replace(/'/g,"''")+"'";
-  execFileSync('powershell.exe',['-NoProfile','-Command',`Compress-Archive -LiteralPath ${q(incoming)} -DestinationPath ${q(archive)}`]);
+  execFileSync('powershell.exe',['-NoProfile','-Command',`Compress-Archive -LiteralPath ${q(incoming)} -DestinationPath ${q(archive)}`],{env:require('../src/windows-shell.cjs').shellEnv()});
   const bytes = fs.readFileSync(archive);
   const data = {schema:1,appId:APP_ID,platform:'win32',arch:'x64',version:'2.4.15',size:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),urls:['https://github.com/Ian6733227/coze-account-browser/releases/download/v2.4.15/test.zip']};
   const payload=Buffer.from(JSON.stringify(data));

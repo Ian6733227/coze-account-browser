@@ -1,4 +1,5 @@
 'use strict';
+const {shellEnv}=require('./windows-shell.cjs');
 const fs = require('node:fs');
 
 const IMAGE_FILE_MACHINE_AMD64 = 0x8664;
@@ -36,7 +37,7 @@ function readVersionInfo(exePath) {
     const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
       `$i=(Get-Item -LiteralPath ${"\'" + exePath.replace(/'/g, "''") + "\'"}).VersionInfo;` +
       '@{ProductVersion=$i.ProductVersion;FileVersion=$i.FileVersion;CompanyName=$i.CompanyName;ProductName=$i.ProductName;InternalName=$i.InternalName} | ConvertTo-Json -Compress'],
-    { encoding: 'utf8', timeout: 15000 }).trim();
+    { env:shellEnv(), encoding: 'utf8', timeout: 15000 }).trim();
     const raw = JSON.parse(out);
     return Object.fromEntries(Object.entries(raw).map(([key, value]) => [key[0].toLowerCase() + key.slice(1), value]));
   } catch {

@@ -24,14 +24,14 @@ async function main() {
   }
   const exeVersion = execFileSync('powershell.exe', ['-NoProfile', '-Command',
     `(Get-Item -LiteralPath ${"\'" + path.join(electronDist, 'electron.exe').replace(/'/g, "''") + "\'"}).VersionInfo.FileVersion`],
-  {encoding: 'utf8'}).trim();
+  {encoding: 'utf8',env:require('../src/windows-shell.cjs').shellEnv()}).trim();
   if (exeVersion.replace(/\.0$/, '') !== electronVersion) {
     throw new Error(`Electron 运行时版本与锁定版本不一致（${exeVersion} vs ${electronVersion}），未打包。`);
   }
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'coze-browser-win-package-'));
   const portable = path.join(stage, windowsPortableDir);
   const dist = path.join(root, 'dist');
-  const run = (command, args) => execFileSync(command, args, {stdio: 'inherit'});
+  const run = (command, args) => execFileSync(command, args, {stdio: 'inherit',...(command==='powershell.exe'?{env:require('../src/windows-shell.cjs').shellEnv()}: {})});
   fs.mkdirSync(portable, {recursive: true});
   for (const name of fs.readdirSync(electronDist)) {
     if (name === 'electron.exe') continue;

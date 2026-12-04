@@ -1,4 +1,5 @@
 'use strict';
+const {shellEnv}=require('./windows-shell.cjs');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 
@@ -21,7 +22,7 @@ function check(directory, create = false) {
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('本机控制目录权限不正确。');
   try {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script(directory, create)],
-      { windowsHide: true, timeout: 15000, stdio: 'pipe' });
+      { env:shellEnv(), windowsHide: true, timeout: 15000, stdio: 'pipe' });
   } catch (cause) { throw new Error('本机控制目录权限不正确。', { cause }); }
 }
 function own(file) {
@@ -30,7 +31,7 @@ function own(file) {
     execFileSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',
       `$ErrorActionPreference='Stop';$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;` +
       `if((Get-Acl -LiteralPath ${q}).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid){exit 1}`],
-      {timeout:15000,windowsHide:true,stdio:'pipe'});
+      {env:shellEnv(),timeout:15000,windowsHide:true,stdio:'pipe'});
     return true;
   } catch { return false; }
 }

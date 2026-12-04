@@ -1,11 +1,13 @@
 """Detached updater acceptance with fresh owned bundles. Runs only on the test host."""
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import plistlib
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 
 app, output = map(Path, sys.argv[1:])
@@ -20,6 +22,36 @@ def stage(source, target, ident, version):
     plist['CFBundleShortVersionString'] = version
     path.write_bytes(plistlib.dumps(plist))
     subprocess.run(['/usr/bin/codesign', '--force', '--deep', '--sign', '-', str(target)], check=True)
+
+def exercise_archive_download(work, target):
+    archive = work / 'download.zip'
+    subprocess.run(['/usr/bin/ditto', '-c', '-k', '--norsrc', '--keepParent',
+                    str(work / 'Incoming.app'), str(archive)], check=True)
+    package = archive.read_bytes()
+
+    class PackageHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != '/payload.zip':
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(package)))
+            self.end_headers()
+            self.wfile.write(package)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), PackageHandler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            (work / 'qa-download.marker').write_text(json.dumps({'allowedOrigin': f'http://127.0.0.1:{server.server_port}'}))
+            subprocess.run([str(target / exe), '--qa-stage-update', str(work)], timeout=30, check=True)
+            return json.loads((work / 'download-proof.json').read_text())
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 cases = []
@@ -36,6 +68,7 @@ for fail_ready in (False, True):
         stage(app, work / (label + '.app'), ident, version)
 
     target = work / 'Target.app'
+    download = None if fail_ready else exercise_archive_download(work, target)
     subprocess.run([str(target / exe), '--qa-update-old', str(work)], timeout=15, check=True)
     result = subprocess.run([str(work / 'Helper.app' / exe), '--update-helper', str(work / 'plan.json')],
                             timeout=90, check=False)
@@ -49,5 +82,5 @@ for fail_ready in (False, True):
         assert result.returncode == 0 and status['phase'] == 'installed' and version == '0.1.1' and kept
         assert (work / 'quarantine/Backup.app').is_dir()
         assert json.loads((work / 'ready.json').read_text())['nonce'] == token
-    cases.append({'root': str(work), 'phase': status['phase'], 'version': version, 'persisted': kept})
+    cases.append({'root': str(work), 'phase': status['phase'], 'version': version, 'persisted': kept, 'download': download})
 output.write_text(json.dumps({'cases': cases, 'scope': 'Signed QA app bundles, separate executable helper, synthetic file persistence and relaunch. Live feed and GUI session update are separate.'}, indent=2))

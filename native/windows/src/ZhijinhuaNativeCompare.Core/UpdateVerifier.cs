@@ -60,7 +60,12 @@ public static class UpdateVerifier
         string expectedAppId,
         string platform,
         string arch,
-        string? publicKeyPem = null)
+        string? publicKeyPem = null) =>
+        VerifyCore(envelope, expectedAppId, platform, arch, publicKeyPem, qaOrigin: null);
+
+    internal static UpdateManifest VerifyCore(
+        SignedUpdateEnvelope envelope, string expectedAppId, string platform, string arch,
+        string? publicKeyPem, UpdateQaDownloadOrigin? qaOrigin)
     {
         if (!TryDecodeBase64(envelope.Payload, out var payload) || !TryDecodeBase64(envelope.Signature, out var signature))
             throw new InvalidOperationException("更新说明格式无效。");
@@ -74,7 +79,9 @@ public static class UpdateVerifier
             throw new InvalidOperationException("更新签名校验失败。");
         var manifest = JsonSerializer.Deserialize<UpdateManifest>(payload, UpdateJson.Manifest)
             ?? throw new InvalidOperationException("更新说明格式无效。");
-        ValidateManifest(manifest, expectedAppId, platform, arch, productionUrls: true);
+        ValidateManifest(manifest, expectedAppId, platform, arch, productionUrls: qaOrigin == null);
+        if (qaOrigin != null && !manifest.Urls.All(qaOrigin.Allows))
+            throw new InvalidOperationException("QA 下载源不匹配");
         return manifest;
     }
 

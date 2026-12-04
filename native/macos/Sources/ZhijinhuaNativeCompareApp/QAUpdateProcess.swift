@@ -1,8 +1,64 @@
 import Foundation
+import CryptoKit
 import NativeCompareCore
 
 /// Runs only from the freshly staged, uniquely named QA application bundles.
 enum QAUpdateProcess {
+    static func stageArchive(path: String) async -> Int32 {
+        do {
+            let root = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+            let bundle = Bundle.main.bundleURL.resolvingSymlinksInPath()
+            let identity = try AppIdentity.load()
+            guard root.lastPathComponent.hasPrefix("native-updater-qa-"),
+                  bundle.path == root.appendingPathComponent("Target.app").path,
+                  let bundleId = Bundle.main.bundleIdentifier,
+                  bundleId.hasPrefix(identity.bundleId + ".qa."),
+                  let download = UpdateQADownloadContract(markerURL: root.appendingPathComponent("qa-download.marker")) else { return 1 }
+            let nonce = try String(contentsOf: root.appendingPathComponent("OWNED.marker"), encoding: .utf8)
+            let proof = try String(contentsOf: root.appendingPathComponent("persistence.txt"), encoding: .utf8)
+            guard nonce == proof, !nonce.isEmpty else { return 1 }
+
+            guard var values = try JSONSerialization.jsonObject(with: JSONEncoder().encode(identity)) as? [String: Any] else { return 1 }
+            values["bundleId"] = bundleId
+            let qaIdentity = try JSONDecoder().decode(AppIdentity.self, from: JSONSerialization.data(withJSONObject: values))
+            let paths = try DataPaths(root: root.appendingPathComponent("DownloadData"), identity: qaIdentity)
+            try paths.ensureRoot()
+            let archive = try Data(contentsOf: root.appendingPathComponent("download.zip"), options: .mappedIfSafe)
+            let hash = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
+            let key = Curve25519.Signing.PrivateKey()
+            let der = Data([0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00]) + key.publicKey.rawRepresentation
+            func envelope(hash: String) throws -> SignedUpdateEnvelope {
+                let manifest = UpdateManifest(schema: 1, appId: identity.appId, platform: "darwin", arch: "arm64", version: "0.1.1",
+                    size: archive.count, sha256: hash, urls: [download.allowedOrigin.appendingPathComponent("payload.zip").absoluteString])
+                let payload = try JSONEncoder().encode(manifest)
+                return SignedUpdateEnvelope(payload: payload.base64EncodedString(), signature: try key.signature(for: payload).base64EncodedString())
+            }
+            var wrongBytesRejected = false
+            do {
+                _ = try await NativeUpdateService.checkAndStage(envelope: envelope(hash: String(repeating: "0", count: 64)),
+                    paths: paths, identity: qaIdentity, trustAnchor: .qaEphemeral(publicKeyDER: der), qaDownload: download)
+            } catch let UpdateError.downloadRejected(reason) {
+                wrongBytesRejected = reason.contains("SHA256")
+            }
+            guard wrongBytesRejected else { return 2 }
+            let stage = try await NativeUpdateService.checkAndStage(envelope: envelope(hash: hash),
+                paths: paths, identity: qaIdentity, trustAnchor: .qaEphemeral(publicKeyDER: der), qaDownload: download)
+            let original = root.appendingPathComponent("Incoming.app")
+            let diff = Process()
+            diff.executableURL = URL(fileURLWithPath: "/usr/bin/diff")
+            diff.arguments = ["-qr", original.path, stage.path]
+            try diff.run()
+            diff.waitUntilExit()
+            guard diff.terminationStatus == 0 else { return 2 }
+            let receipt = ["sha256": hash, "staged": stage.path, "wrongBytesRejected": "true"]
+            try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: receipt), to: root.appendingPathComponent("download-proof.json"))
+            return 0
+        } catch {
+            fputs("QA update staging: \(error.localizedDescription)\n", stderr)
+            return 1
+        }
+    }
+
     static func run(command: String, path: String) -> Int32 {
         do {
             let root = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()

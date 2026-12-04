@@ -33,6 +33,9 @@ public static class UpdateSyntheticQa
         };
     }
 
+    public static UpdateManifest VerifyLoopbackManifest(SignedUpdateEnvelope envelope, AppIdentity identity, string publicKey, UpdateQaDownloadOrigin origin) =>
+        UpdateVerifier.VerifyCore(envelope, identity.AppId, "win32", "x64", publicKey, origin);
+
     public static string CreateOwnedRoot(string parent)
     {
         var root = Path.Combine(parent, "qa-owned-" + Guid.NewGuid().ToString("N"));

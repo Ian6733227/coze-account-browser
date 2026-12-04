@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Zhijinhua.NativeCompare.Core;
 
@@ -51,6 +53,11 @@ internal static class UpdateHelperEntry
             if (!File.Exists(persisted) || File.ReadAllText(persisted) != plan.Nonce)
                 throw new InvalidOperationException("资料未保留");
             switch (command) {
+            case "--qa-stage-update":
+                if (metadata.Version != plan.OldVersion) return 2;
+                UpdatePlanPathGuard.ValidateQaPaths(plan, identity);
+                ProveArchiveDownloadAsync(plan, identity, root).GetAwaiter().GetResult();
+                break;
             case "--qa-old-app-shutdown":
                 if (metadata.Version != plan.OldVersion || plan.Shutdown != Path.Combine(root, "shutdown-receipt.json"))
                     throw new InvalidOperationException("旧版本或收据路径不匹配");
@@ -82,5 +89,57 @@ internal static class UpdateHelperEntry
             Console.Error.WriteLine(error.Message);
             return 1;
         }
+    }
+
+    private static async Task ProveArchiveDownloadAsync(UpdateInstallPlan plan, AppIdentity identity, string root)
+    {
+        var archive = Path.Combine(root, "download.zip");
+        ZipFile.CreateFromDirectory(plan.Incoming, archive);
+        var digest = FileDigest(archive);
+        using var server = new SyntheticFixtureServer(fixtureArchive: archive);
+        server.Start();
+        var marker = Path.Combine(root, "qa-download.marker");
+        AtomicWrite.WriteText(marker, JsonSerializer.Serialize(new { allowedOrigin = server.BaseUrl }));
+        var origin = UpdateQaDownloadOrigin.FromOwnedMarker(root) ?? throw new InvalidOperationException("合成下载源未确认");
+        var (publicKey, privateKey) = UpdateSyntheticQa.GenerateEphemeralKeyPair();
+        UpdateManifest SignedManifest(string hash)
+        {
+            var manifest = new UpdateManifest
+            {
+                Schema = 1, AppId = identity.AppId, Platform = "win32", Arch = "x64", Version = plan.Version,
+                Size = new FileInfo(archive).Length, Sha256 = hash, Urls = new() { server.BaseUrl + "/payload.zip" }
+            };
+            var envelope = UpdateSyntheticQa.SignManifest(manifest, privateKey);
+            return UpdateSyntheticQa.VerifyLoopbackManifest(envelope, identity, publicKey, origin);
+        }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var stageRoot = Path.Combine(root, "download-stage");
+        var rejected = false;
+        try
+        {
+            await NativeUpdatePipeline.DownloadToStagedFileAsync(SignedManifest(new string('0', 64)),
+                Path.Combine(stageRoot, "incorrect.zip"), timeout.Token, origin);
+        }
+        catch (InvalidOperationException error) when (error.Message == "SHA256 不匹配") { rejected = true; }
+        if (!rejected) throw new InvalidOperationException("签名包必须拒绝错误摘要");
+        var file = await NativeUpdatePipeline.DownloadToStagedFileAsync(SignedManifest(digest),
+            Path.Combine(stageRoot, "package.zip"), timeout.Token, origin);
+        var staged = NativeUpdatePipeline.ExtractAndValidateArchive(file, stageRoot);
+        var original = Directory.EnumerateFiles(plan.Incoming, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(plan.Incoming, path)).Order(StringComparer.Ordinal).ToArray();
+        var extracted = Directory.EnumerateFiles(staged, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(staged, path)).Order(StringComparer.Ordinal).ToArray();
+        if (!original.SequenceEqual(extracted) ||
+            original.Any(path => FileDigest(Path.Combine(plan.Incoming, path)) != FileDigest(Path.Combine(staged, path))))
+            throw new InvalidOperationException("解包文件不匹配");
+        AtomicWrite.WriteText(Path.Combine(root, "download-proof.json"),
+            JsonSerializer.Serialize(new { sha256 = digest, staged, wrongBytesRejected = true }));
+    }
+
+    private static string FileDigest(string path)
+    {
+        using var input = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
     }
 }

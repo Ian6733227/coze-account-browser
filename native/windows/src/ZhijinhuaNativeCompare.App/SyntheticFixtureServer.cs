@@ -7,12 +7,14 @@ internal sealed class SyntheticFixtureServer : IDisposable
 {
     private readonly HttpListener? _listener;
     private readonly bool _owned;
+    private readonly string? _fixtureArchive;
     private CancellationTokenSource? _cts;
 
     public string BaseUrl { get; }
 
-    public SyntheticFixtureServer()
+    public SyntheticFixtureServer(string? fixtureArchive = null)
     {
+        _fixtureArchive = fixtureArchive;
         _owned = true;
         _listener = new HttpListener();
         _listener.Prefixes.Add("http://127.0.0.1:49201/");
@@ -79,6 +81,13 @@ internal sealed class SyntheticFixtureServer : IDisposable
             ctx.Response.OutputStream.Write(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new {
                 message = "success", data = new { uid = "synthetic", name = "合成昵称-coze", avatar_url = "/fixture/avatar.png" }
             })));
+        }
+        else if (path == "/payload.zip" && _fixtureArchive != null)
+        {
+            using var archive = File.OpenRead(_fixtureArchive);
+            ctx.Response.ContentType = "application/zip";
+            ctx.Response.ContentLength64 = archive.Length;
+            archive.CopyTo(ctx.Response.OutputStream);
         }
         else if (path == "/fixture/avatar.png")
         {

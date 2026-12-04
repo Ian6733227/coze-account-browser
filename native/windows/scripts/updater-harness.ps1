@@ -64,6 +64,13 @@ foreach ($rollback in @($false,$true)) {
   }
   $planPath = Join-Path $work 'plan.json'
   Write-Owned $planPath ($plan | ConvertTo-Json -Compress)
+  $download = $null
+  if (!$rollback) {
+    $downloadCode = Run (Join-Path $target $binary) @('--qa-stage-update', $planPath)
+    if ($downloadCode -ne 0) { throw "Signed QA download failed $downloadCode" }
+    $download = Get-Content (Join-Path $work 'download-proof.json') -Raw | ConvertFrom-Json
+    if ($download.wrongBytesRejected -ne $true) { throw 'QA did not reject a wrong package digest' }
+  }
   $old = Run (Join-Path $target $binary) @('--qa-old-app-shutdown', $planPath)
   if ($old -ne 0) { throw "Old QA executable failed $old" }
   $exitCode = Run $plan.helperPath @('--update-helper', $planPath)
@@ -76,6 +83,6 @@ foreach ($rollback in @($false,$true)) {
     if ($exitCode -ne 0 -or $result.phase -ne 'installed' -or $actual -ne '0.1.1' -or !$dataKept -or !(Test-Path $backup)) { throw 'Detached install or persistence verification failed' }
     if ((Get-Content $plan.readyMarker -Raw | ConvertFrom-Json).nonce -ne $nonce) { throw 'New process did not publish matching ready' }
   }
-  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; exitCode=$exitCode; persisted=$dataKept }
+  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; exitCode=$exitCode; persisted=$dataKept; download=$download }
 }
 @{ cases=$results; scope='Separate executable helper with QA bundles and synthetic data. No live feed or GUI session upgrade.' } | ConvertTo-Json -Depth 8 | Set-Content $Output

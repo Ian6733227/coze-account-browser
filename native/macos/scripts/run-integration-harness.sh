@@ -11,7 +11,10 @@ EXE="$APP/Contents/MacOS/ZhijinhuaNativeCompare"
 test -x "$EXE"
 echo "{\"runId\":\"$RUN_ID\",\"dataRoot\":\"$QA_ROOT\",\"app\":\"$APP\"}" > "$QA_ROOT/ownership-manifest.json"
 set +e
-"$EXE" --data-root "$QA_ROOT" --synthetic --self-test --qa-manifest "$MANIFEST"
+"$EXE" --data-root "$QA_ROOT" --synthetic --self-test --qa-manifest "$MANIFEST" &
+APP_PID=$!
+printf '%s\n' "$APP_PID" > "$QA_ROOT/app.pid"
+wait "$APP_PID"
 CODE=$?
 set -e
 test -f "$MANIFEST" || { echo "self-test manifest missing at $MANIFEST"; exit 1; }

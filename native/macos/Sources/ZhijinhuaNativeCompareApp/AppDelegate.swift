@@ -86,6 +86,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func presentAlert(_ message: String) {
+        if LaunchConfiguration.shared.synthetic || LaunchConfiguration.shared.selfTest {
+            testExitCode = 1
+            fputs("NATIVE_SYNTHETIC_ERROR: \(message)\n", stderr)
+            return
+        }
         let alert = NSAlert()
         alert.messageText = "智进化 AI 聚合工作台 · 原生对照版"
         alert.informativeText = message

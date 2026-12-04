@@ -15,6 +15,7 @@ public enum ControlErrorCode: String {
 public struct ControlError: Error {
     public let code: ControlErrorCode
     public let message: String
+    public init(code: ControlErrorCode, message: String) { self.code = code; self.message = message }
 }
 
 public enum AccountResolver {

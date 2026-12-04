@@ -14,65 +14,6 @@ zhijinhua-native-compare — 智进化 AI 聚合工作台 · 原生对照版本�
   --version
 """
 
-struct CLIParser {
-    var command: String = "help"
-    var root: URL?
-    var account: String?
-    var url: String?
-    var collapsed: Bool?
-    var timeout: TimeInterval = 10
-
-    init(args: [String]) throws {
-        var words: [String] = []
-        var i = 0
-        let list = Array(args.dropFirst())
-        while i < list.count {
-            let arg = list[i]
-            if arg == "--data-root" {
-                i += 1
-                guard i < list.count else { throw CLIError.invalid("缺少 --data-root 参数") }
-                root = URL(fileURLWithPath: list[i], isDirectory: true)
-            } else if arg == "--account" {
-                i += 1
-                guard i < list.count else { throw CLIError.invalid("缺少 --account 参数") }
-                account = list[i]
-            } else if arg == "--timeout" {
-                i += 1
-                guard i < list.count, let ms = Int(list[i]), (100...30000).contains(ms) else {
-                    throw CLIError.invalid("timeout 必须是 100–30000")
-                }
-                timeout = TimeInterval(ms) / 1000
-            } else if arg == "--version" {
-                words.append("version")
-            } else if arg == "--help" || arg == "-h" {
-                words.append("help")
-            } else if arg.hasPrefix("-") {
-                throw CLIError.invalid("不支持的选项")
-            } else {
-                words.append(arg)
-            }
-            i += 1
-        }
-        if words.isEmpty { words = ["help"] }
-        command = words[0]
-        if command == "switch", words.count == 2 {
-            account = words[1]
-        } else if command == "open", words.count == 2 {
-            url = words[1]
-        } else if command == "sidebar", words.count == 2, ["collapse", "expand"].contains(words[1]) {
-            collapsed = words[1] == "collapse"
-        } else if !["accounts", "status", "open-all", "launch", "endpoint", "version", "help"].contains(command) || words.count != 1 {
-            throw CLIError.invalid("命令或参数不正确")
-        }
-        if account != nil && command != "open" && command != "switch" {
-            throw CLIError.invalid("--account 仅用于 open/switch")
-        }
-    }
-}
-
-enum CLIError: Error {
-    case invalid(String)
-}
 
 func printJSON(_ object: Any, exit code: Int32 = 0) -> Never? {
     let data = try! JSONSerialization.data(withJSONObject: object, options: [])
@@ -87,8 +28,6 @@ struct CLI {
         do {
             let parser = try CLIParser(args: CommandLine.arguments)
             let identity = try AppIdentity.load()
-            let root = parser.root ?? DataPaths.defaultRoot(identity: identity)
-            let paths = try DataPaths(root: root, identity: identity)
             if parser.command == "help" {
                 print(HELP)
                 return
@@ -97,6 +36,8 @@ struct CLI {
                 _ = printJSON(["ok": true, "result": ["version": identity.version]], exit: 0)
                 return
             }
+            let root = parser.root ?? DataPaths.defaultRoot(identity: identity)
+            let paths = try DataPaths(root: root, identity: identity)
             if parser.command == "endpoint" {
                 _ = printJSON(["ok": true, "result": ControlClient.endpoint(paths: paths)], exit: 0)
                 return
@@ -119,22 +60,27 @@ struct CLI {
             _ = printJSON(reply, exit: (reply["ok"] as? Bool) == true ? 0 : 1)
         } catch let CLIError.invalid(message) {
             _ = printJSON(["ok": false, "error": ["code": "INVALID_ARGUMENT", "message": message]], exit: 2)
+        } catch let error as ControlError {
+            _ = printJSON(["ok": false, "error": ["code": error.code.rawValue, "message": error.message]], exit: 1)
         } catch {
             _ = printJSON(["ok": false, "error": ["code": "CONNECTION_FAILED", "message": error.localizedDescription]], exit: 1)
         }
     }
 
     static func launchApp(paths: DataPaths, synthetic: Bool) throws {
-        if (try? ControlEndpointValidator.validateClientAccess(paths: paths)) != nil,
-           let live = try? ControlClient.request(paths: paths, command: "status", params: [:], timeout: 1),
-           live["ok"] as? Bool == true,
-           let result = live["result"] as? [String: Any],
-           result["endpointVersion"] as? String == NativeCompareMetadata.ipcEndpointVersion {
+        if FileManager.default.fileExists(atPath: paths.controlSocket.path) {
+            let live = try ControlClient.request(paths: paths, command: "status", params: [:], timeout: 1)
+            guard live["ok"] as? Bool == true, let result = live["result"] as? [String: Any],
+                  result["endpointVersion"] as? String == NativeCompareMetadata.ipcEndpointVersion,
+                  result["version"] as? String == paths.identity.version else {
+                throw ControlError(code: .versionMismatch, message: "正在运行另一版本，请正常退出后重试。")
+            }
             return
         }
         let exe = ProcessInfo.processInfo.arguments[0]
         let appExec = URL(fileURLWithPath: exe).deletingLastPathComponent().appendingPathComponent("ZhijinhuaNativeCompare")
-        let binary = FileManager.default.fileExists(atPath: appExec.path) ? appExec.path : exe
+        guard FileManager.default.isExecutableFile(atPath: appExec.path), appExec.path != URL(fileURLWithPath: exe).path else { throw CLIError.invalid("找不到原生 GUI 可执行文件") }
+        let binary = appExec.path
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
         var args = ["--data-root", paths.root.path]

@@ -442,10 +442,8 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     @objc private func doubleClickAccount() {
-        guard sidebar.selectedRow >= 0, sidebar.selectedRow < visibleAccounts.count else { return }
-        let item = NSMenuItem()
-        item.representedObject = visibleAccounts[sidebar.selectedRow].id
-        editAccount(item)
+        guard let event = NSApp.currentEvent, let menu = tableView(sidebar, menuFor: event) else { return }
+        NSMenu.popUpContextMenu(menu, with: event, for: sidebar)
     }
 
     @objc private func editAccount(_ sender: NSMenuItem) {

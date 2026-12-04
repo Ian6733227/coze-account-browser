@@ -75,29 +75,21 @@ public class UpdaterTests
     }
 
     [Fact]
-    public void ExportFingerprint_for_harness()
-    {
-        var dir = Environment.GetEnvironmentVariable("UPDATER_FP_DIR");
-        var outFile = Environment.GetEnvironmentVariable("UPDATER_FP_OUT");
-        if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(outFile)) return;
-        File.WriteAllText(outFile, UpdateNativeInstaller.FingerprintTargetDirectory(dir));
-    }
-
-    [Fact]
-    public void Fingerprint_changes_when_version_changes()
+    public void Fingerprint_changes_when_version_changes_at_same_path()
     {
         var owned = UpdateSyntheticQa.CreateOwnedRoot(Path.GetTempPath());
-        try
-        {
+        try {
             var identity = SharedConfig.Load().Identity;
-            var host = typeof(UpdaterTests).Assembly.Location;
-            var v0 = UpdateSyntheticQa.BuildFixtureApp(owned, identity, "0.1.0", host);
-            var v1 = UpdateSyntheticQa.BuildFixtureApp(owned, identity, "0.1.1", host);
-            var fp0 = UpdateNativeInstaller.FingerprintTargetDirectory(v0);
-            var fp1 = UpdateNativeInstaller.FingerprintTargetDirectory(v1);
+            var target = UpdateSyntheticQa.BuildFixtureApp(owned, identity, "0.1.0", Environment.ProcessPath!);
+            var fp0 = UpdateNativeInstaller.FingerprintTargetDirectory(target);
+            var metadata = Path.Combine(target, "app-identity.json");
+            var changed = System.Text.Json.JsonSerializer.Deserialize<AppIdentity>(File.ReadAllText(metadata), UpdateJson.Identity)!;
+            changed.Version = "0.1.1";
+            File.WriteAllText(metadata, System.Text.Json.JsonSerializer.Serialize(changed, UpdateJson.Manifest));
+            var fp1 = UpdateNativeInstaller.FingerprintTargetDirectory(target);
+            Assert.Equal(32, Convert.FromBase64String(fp1).Length);
             Assert.NotEqual(fp0, fp1);
-        }
-        finally { Directory.Delete(owned, true); }
+        } finally { Directory.Delete(owned, true); }
     }
 
     [Fact]

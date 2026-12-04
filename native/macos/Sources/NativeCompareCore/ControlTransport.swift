@@ -21,6 +21,7 @@ public final class ControlServer {
         } else { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         let socketPath = paths.controlSocket.path
+        guard socketPath.utf8.count < 104 else { throw POSIXError(.ENAMETOOLONG) }
         if FileManager.default.fileExists(atPath: socketPath) {
             try ControlEndpointValidator.require(paths.controlSocket, type: .typeSocket, mode: 0o600)
             // Only an owned, dead endpoint may be replaced after acquiring the root lock.

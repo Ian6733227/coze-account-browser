@@ -13,6 +13,7 @@ public class AccountStoreTests
         Directory.CreateDirectory(root);
         PrivatePath.SecureDirectory(root);
         File.WriteAllText(Path.Combine(root, config.Identity.CandidateRootMarker), System.Text.Json.JsonSerializer.Serialize(new { appId = config.Identity.AppId, owner = Environment.UserName }));
+        PrivatePath.SecureFile(Path.Combine(root, config.Identity.CandidateRootMarker));
         var paths = new DataPaths(root, config.Identity);
         paths.EnsureRoot();
         return (paths, config, root);

@@ -18,6 +18,8 @@ public final class AccountStore: @unchecked Sendable {
     private let paths: DataPaths
     private let config: SharedConfig
     private let queue = DispatchQueue(label: "native-compare.store")
+    private var committedAccounts: [AccountRecord]?
+    private var committedUI: UIState?
     public private(set) var accounts: [AccountRecord]
     public private(set) var ui: UIState
 
@@ -45,13 +47,13 @@ public final class AccountStore: @unchecked Sendable {
             }
             try persistAccounts()
         }
-        if FileManager.default.fileExists(atPath: paths.uiStateFile.path),
-           let uiData = try? Data(contentsOf: paths.uiStateFile),
-           let parsed = try? JSONDecoder().decode(UIState.self, from: uiData) {
+        if FileManager.default.fileExists(atPath: paths.uiStateFile.path) {
+            let uiData = try Data(contentsOf: paths.uiStateFile)
+            let parsed = try JSONDecoder().decode(UIState.self, from: uiData)
             ui = Self.normalizeUI(parsed, accounts: accounts, config: config)
-        } else {
-            ui = UIState()
-        }
+        } else { ui = UIState() }
+        committedAccounts = accounts
+        committedUI = ui
     }
 
     public func orderedAccounts() -> [AccountRecord] {
@@ -238,19 +240,25 @@ public final class AccountStore: @unchecked Sendable {
     }
 
     public func persistAccounts() throws {
-        let validated = try Self.validateAccounts(accounts)
-        accounts = validated
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(validated)
-        try AtomicFileWriter.write(data + Data("\n".utf8), to: paths.accountsFile)
+        do {
+            let validated = try Self.validateAccounts(accounts)
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try AtomicFileWriter.write(try encoder.encode(validated) + Data("\n".utf8), to: paths.accountsFile)
+            accounts = validated; committedAccounts = validated
+        } catch {
+            if let committedAccounts { accounts = committedAccounts }
+            throw error
+        }
     }
-
     public func persistUI() throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(ui)
-        try AtomicFileWriter.write(data + Data("\n".utf8), to: paths.uiStateFile)
+        do {
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            try AtomicFileWriter.write(try encoder.encode(ui) + Data("\n".utf8), to: paths.uiStateFile)
+            committedUI = ui
+        } catch {
+            if let committedUI { ui = committedUI }
+            throw error
+        }
     }
 
     private static func normalizeUI(_ ui: UIState, accounts: [AccountRecord], config: SharedConfig) -> UIState {

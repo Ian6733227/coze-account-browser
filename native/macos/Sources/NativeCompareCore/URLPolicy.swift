@@ -21,7 +21,7 @@ public enum URLPolicy {
         let normHome = homePath.isEmpty ? "/" : "/\(homePath)"
         guard url.scheme == homeURL.scheme,
               url.host == homeURL.host,
-              url.user == nil, url.password == nil,
+              url.user == nil, url.password == nil, url.port == homeURL.port,
               url.query == nil, url.fragment == nil,
               normPath == normHome else {
             throw URLPolicyError.invalidURL("请使用该平台登记的首页链接。")
@@ -36,7 +36,7 @@ public enum URLPolicy {
               url.port == nil, url.user == nil, url.password == nil else {
             throw URLPolicyError.invalidURL("仅支持扣子官网的HTTPS页面链接。")
         }
-        if url.path.lowercased().contains("%2f") || url.path.lowercased().contains("%5c") {
+        if (URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath.lowercased() ?? "").range(of: "%2f|%5c", options: .regularExpression) != nil {
             throw URLPolicyError.invalidURL("请使用不含编码路径分隔符的页面链接。")
         }
         let route = url.path.isEmpty ? "/" : url.path
@@ -48,7 +48,7 @@ public enum URLPolicy {
         }
         if let query = url.query {
             for key in query.split(separator: "&").compactMap({ $0.split(separator: "=").first }) {
-                let lower = key.lowercased()
+                let lower = String(key).removingPercentEncoding?.lowercased() ?? key.lowercased()
                 if lower.contains("token") || lower.contains("password") || lower.contains("secret") ||
                     lower.contains("authorization") || lower.contains("api") && lower.contains("key") || lower == "code" {
                     throw URLPolicyError.invalidURL("请使用不含认证参数的页面链接。")

@@ -36,8 +36,8 @@ public struct DataPaths: Sendable {
     }
 
     public var controlDirectory: URL {
-        let name = "zhijinhua-native-compare-\(getuid())-\(rootDigest)"
-        return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(name, isDirectory: true)
+        let name = "zhnc-\(getuid())-\(rootDigest)"
+        return URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(name, isDirectory: true)
     }
 
     public var controlSocket: URL { controlDirectory.appendingPathComponent("control.sock") }

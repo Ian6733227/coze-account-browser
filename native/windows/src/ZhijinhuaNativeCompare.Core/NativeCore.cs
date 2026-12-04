@@ -119,6 +119,7 @@ public sealed class DataPaths
         {
             var marker = JsonSerializer.Serialize(new { appId = Identity.AppId, owner = Environment.UserName, createdAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
             File.WriteAllText(MarkerFile, marker + "\n");
+            PrivatePath.SecureFile(MarkerFile);
         }
     }
 }
@@ -132,6 +133,12 @@ public static class PrivatePath
         acl.SetAccessRuleProtection(true, false); acl.SetOwner(sid);
         acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
         new DirectoryInfo(path).SetAccessControl(acl);
+    }
+    public static void SecureFile(string path) {
+        var sid = WindowsIdentity.GetCurrent().User!;
+        var acl = new FileSecurity(); acl.SetAccessRuleProtection(true, false); acl.SetOwner(sid);
+        acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
+        new FileInfo(path).SetAccessControl(acl);
     }
     public static void RequireOwned(string path) {
         var attributes = File.GetAttributes(path);
@@ -237,6 +244,8 @@ public sealed class AccountStore
 {
     private readonly DataPaths _paths;
     private readonly SharedConfig _config;
+    private string? _committedAccounts;
+    private string? _committedUi;
     public List<AccountRecord> Accounts { get; private set; }
     public UIState Ui { get; private set; }
 
@@ -256,6 +265,8 @@ public sealed class AccountStore
             ? JsonSerializer.Deserialize<UIState>(File.ReadAllText(paths.UiStateFile)) ?? new UIState()
             : new UIState();
         Ui = NormalizeUi(Ui);
+        _committedAccounts = JsonSerializer.Serialize(Accounts);
+        _committedUi = JsonSerializer.Serialize(Ui);
     }
 
     public List<AccountRecord> OrderedAccounts()
@@ -376,11 +387,25 @@ public sealed class AccountStore
 
     private void Save(List<AccountRecord> accounts)
     {
-        Accounts = Validate(accounts);
-        AtomicWrite.WriteText(_paths.AccountsFile, JsonSerializer.Serialize(Accounts, new JsonSerializerOptions { WriteIndented = true }) + "\n");
+        try {
+            var validated = Validate(accounts);
+            var text = JsonSerializer.Serialize(validated);
+            AtomicWrite.WriteText(_paths.AccountsFile, text + "\n");
+            Accounts = validated; _committedAccounts = text;
+        } catch {
+            if (_committedAccounts != null) Accounts = JsonSerializer.Deserialize<List<AccountRecord>>(_committedAccounts)!;
+            throw;
+        }
     }
-
-    private void PersistUi() => AtomicWrite.WriteText(_paths.UiStateFile, JsonSerializer.Serialize(Ui) + "\n");
+    private void PersistUi() {
+        try {
+            var text = JsonSerializer.Serialize(Ui);
+            AtomicWrite.WriteText(_paths.UiStateFile, text + "\n"); _committedUi = text;
+        } catch {
+            if (_committedUi != null) Ui = JsonSerializer.Deserialize<UIState>(_committedUi)!;
+            throw;
+        }
+    }
 
     private UIState NormalizeUi(UIState ui)
     {
@@ -415,6 +440,7 @@ public static class AtomicWrite
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var tmp = path + ".tmp." + Environment.ProcessId;
         File.WriteAllText(tmp, text);
+        PrivatePath.SecureFile(tmp);
         if (File.Exists(path)) File.Replace(tmp, path, null);
         else File.Move(tmp, path);
     }
@@ -434,7 +460,7 @@ public static class URLPolicy
         if (string.IsNullOrEmpty(path)) path = "/";
         var homePath = homeUri.AbsolutePath.TrimEnd('/');
         if (string.IsNullOrEmpty(homePath)) homePath = "/";
-        if (url.Scheme != homeUri.Scheme || url.Host != homeUri.Host || !string.IsNullOrEmpty(url.Query) || !string.IsNullOrEmpty(url.Fragment) || path != homePath)
+        if (url.Scheme != homeUri.Scheme || url.Host != homeUri.Host || url.Port != homeUri.Port || url.UserInfo.Length > 0 || !string.IsNullOrEmpty(url.Query) || !string.IsNullOrEmpty(url.Fragment) || path != homePath)
             throw new ArgumentException("请使用该平台登记的首页链接。");
         return url.ToString();
     }
@@ -443,13 +469,14 @@ public static class URLPolicy
     {
         if (value.Length > 4096 || !Uri.TryCreate(value, UriKind.Absolute, out var url))
             throw new ArgumentException("链接格式不正确。");
-        if (url.Scheme != "https" || url.Host is null || !CozeHosts.Contains(url.Host) || !url.IsDefaultPort)
+        if (url.Scheme != "https" || url.UserInfo.Length > 0 || url.Host is null || !CozeHosts.Contains(url.Host) || !url.IsDefaultPort)
             throw new ArgumentException("仅支持扣子官网的HTTPS页面链接。");
+        if (Regex.IsMatch(url.AbsolutePath, "%2f|%5c", RegexOptions.IgnoreCase)) throw new ArgumentException("编码路径分隔符不允许");
         var route = Uri.UnescapeDataString(url.AbsolutePath).Replace('\\', '/');
         if (route != "/" && !Regex.IsMatch(route, @"^/(session|project|space|task|chat|workspaces|agent|agents|store|overview|home)(/|$)"))
             throw new ArgumentException("页面路径不正确。");
         foreach (var key in url.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Select(p => p.Split('=')[0]))
-            if (Regex.IsMatch(key, @"(token|password|secret|authorization|api.?key|^code$)", RegexOptions.IgnoreCase))
+            if (Regex.IsMatch(Uri.UnescapeDataString(key), @"(token|password|secret|authorization|api.?key|^code$)", RegexOptions.IgnoreCase))
                 throw new ArgumentException("认证参数不允许。");
         return url.ToString();
     }

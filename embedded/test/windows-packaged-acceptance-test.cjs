@@ -40,10 +40,12 @@ exports.run = async ({ app, win, browser, store, root, control }) => {
     const wrapperEnv=require('../src/windows-shell.cjs').shellEnv();
     delete wrapperEnv.ELECTRON_RUN_AS_NODE;
     const cmdReply=await execute('powershell.exe',['-NoProfile','-NonInteractive','-Command',
-      `& ${psQuote(path.join(bin,'coze-browser.cmd'))} status --data-root ${psQuote(root)};exit $LASTEXITCODE`],{env:wrapperEnv,timeout:30000});
+      `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);& ${psQuote(path.join(bin,'coze-browser.cmd'))} status --data-root ${psQuote(root)};exit $LASTEXITCODE`],{env:wrapperEnv,timeout:30000});
     assert.equal(JSON.parse(cmdReply.stdout).ok,true);
+    assert.equal(JSON.parse(cmdReply.stdout).result.accounts[0].name,store.accounts[0].name);
     const psReply=await execute('powershell.exe',['-NoProfile','-NonInteractive','-File',path.join(bin,'coze-browser.ps1'),'status','--data-root',root],{env:wrapperEnv,timeout:30000});
     assert.equal(JSON.parse(psReply.stdout).ok,true);
+    assert.equal(JSON.parse(psReply.stdout).result.accounts[0].name,store.accounts[0].name);
 
     const selected = (await cli('status')).selected;
     await cli('switch', '2');

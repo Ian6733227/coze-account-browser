@@ -27,6 +27,9 @@ function runStep(name, command, args, options = {}) {
     ms: Date.now() - started
   });
   if (!ok && options.required !== false) {
+    console.error(name + ' failed with status ' + result.status);
+    console.error((result.stderr || '').slice(-12000));
+    console.error((result.stdout || '').slice(-4000));
     fs.writeFileSync(manifestOut, JSON.stringify({ platform: process.platform, arch: process.arch, records }, null, 2));
     process.exit(result.status || 1);
   }

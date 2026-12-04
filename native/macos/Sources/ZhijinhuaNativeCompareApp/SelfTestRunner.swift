@@ -86,11 +86,49 @@ import NativeCompareCore
         let busyStatus = try await ipc("status")
         runtime.windowController?.setBusy(false)
         record("cli_modal_block", (blocked["error"] as? [String: Any])?["code"] as? String == "UI_BUSY" && busyStatus["ok"] as? Bool == true, "mutation refused, read allowed")
+        try await exerciseCLIExecutable()
         let help = AppResourceLocator.helpIndexURL()
         record("packaged_help", help.map { FileManager.default.fileExists(atPath: $0.path) } ?? false, "actual asset exists")
         if runtime.fixtureOrigin != nil && LaunchConfiguration.shared.fixtureOrigin != nil {
             try await exercisePersistence(accounts)
         }
+    }
+
+    private func executable(_ args: [String]) async throws -> (Int32, [String: Any]) {
+        let paths = self.paths
+        guard let exe = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("zhijinhua-native-compare") else {
+            throw NSError(domain: "Harness", code: 6)
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let cli = Process()
+                    cli.executableURL = exe
+                    cli.arguments = args + ["--data-root", paths.root.path, "--json"]
+                    let out = Pipe()
+                    cli.standardOutput = out
+                    try cli.run()
+                    let bytes = out.fileHandleForReading.readDataToEndOfFile()
+                    cli.waitUntilExit()
+                    let json = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] ?? [:]
+                    continuation.resume(returning: (cli.terminationStatus, json))
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private func exerciseCLIExecutable() async throws {
+        let account = runtime.store.accounts[1]
+        let switchResult = try await executable(["switch", account.displayName])
+        let state = switchResult.1["result"] as? [String: Any]
+        record("packaged_cli_chinese_switch",
+               switchResult.0 == 0 && (state?["selected"] as? String) == account.id.uuidString,
+               "real executables used the candidate socket and changed selection")
+        let before = runtime.sidebarCollapsed
+        let invalid = try await executable(["sidebar", "invalid"])
+        record("packaged_cli_invalid_exit2",
+               invalid.0 == 2 && runtime.sidebarCollapsed == before,
+               "rejected invalid sidebar argument without changing sidebar")
     }
 
     private func exercisePersistence(_ accounts: [AccountRecord]) async throws {

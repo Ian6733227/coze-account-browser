@@ -92,6 +92,8 @@ final class SyntheticFixtureServer {
 
     private func handle(client: Int32) {
         defer { close(client) }
+        var enabled: Int32 = 1
+        _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
         var buf = [UInt8](repeating: 0, count: 8192)
         let n = read(client, &buf, buf.count)
         guard n > 0, let req = String(bytes: buf.prefix(n), encoding: .utf8) else { return }

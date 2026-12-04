@@ -85,6 +85,7 @@ public final class ControlServer {
 
     private func serve(clientFD: Int32) {
         defer { close(clientFD) }
+        suppressBrokenPipeSignal(clientFD)
         var tv = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -166,6 +167,7 @@ public enum ControlClient {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         defer { close(fd) }
+        suppressBrokenPipeSignal(fd)
         var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -206,4 +208,10 @@ public enum ControlClient {
         }
         return reply
     }
+}
+/// A CLI client can time out or close before the server sends its reply.
+/// A failed write must stay local to that socket instead of terminating the app.
+private func suppressBrokenPipeSignal(_ fd: Int32) {
+    var enabled: Int32 = 1
+    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
 }

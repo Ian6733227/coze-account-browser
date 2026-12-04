@@ -36,6 +36,7 @@ internal sealed class SelfTestRunner
             } finally { _form.SetBusy(false); }
             results.Add(new("help_resource", File.Exists(Path.Combine(AppContext.BaseDirectory, "Resources", "help", "index.html")), ""));
             results.Add(new("bench_qa_json", !_form.QaBenchStatusJson().Contains("\"qaOnly\":false"), _form.QaBenchStatusJson()));
+            results.AddRange(await CheckPackagedCliAsync());
             if (_launch.SelfTestPhase == 1)
             {
                 await _form.SeedColdRestartAsync();
@@ -76,6 +77,34 @@ internal sealed class SelfTestRunner
         {
             return new(name, false, ex.Message);
         }
+    }
+
+    private async Task<List<SelfTestCase>> CheckPackagedCliAsync()
+    {
+        async Task<(int Exit, Dictionary<string, object?> Body)> Run(params string[] args) {
+            var cli = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "cli", "zhijinhua-native-compare.exe"));
+            var info = new System.Diagnostics.ProcessStartInfo(cli) { UseShellExecute = false, RedirectStandardOutput = true };
+            foreach (var argument in args.Concat(new[] { "--json", "--data-root", _paths.Root })) info.ArgumentList.Add(argument);
+            using var process = System.Diagnostics.Process.Start(info)!;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            return (process.ExitCode, ControlValue.Parse(output));
+        }
+        var accounts = await Run("accounts");
+        var result = accounts.Body.GetValueOrDefault("result") as Dictionary<string, object?>;
+        var entries = result?.GetValueOrDefault("accounts") as List<object?>;
+        if (accounts.Exit != 0 || entries == null || entries.Count < 2 || entries[1] is not Dictionary<string, object?> account)
+            return new() { new("packaged_cli_accounts", false, "cannot read packaged CLI accounts") };
+        var selection = await Run("switch", account["name"]!.ToString()!);
+        var state = selection.Body.GetValueOrDefault("result") as Dictionary<string, object?>;
+        var invalid = await Run("sidebar", "invalid");
+        var after = await Run("status");
+        var afterState = after.Body.GetValueOrDefault("result") as Dictionary<string, object?>;
+        return new() {
+            new("packaged_cli_chinese_switch", selection.Exit == 0 && state?.GetValueOrDefault("selected")?.ToString() == account["id"]?.ToString(), "real CLI executable"),
+            new("packaged_cli_invalid_exit2", invalid.Exit == 2 && after.Exit == 0 && Equals(state?.GetValueOrDefault("sidebarCollapsed"), afterState?.GetValueOrDefault("sidebarCollapsed")), "sidebar state preserved")
+        };
     }
 
     private async Task WriteManifestAsync(List<SelfTestCase> results, int exitCode)

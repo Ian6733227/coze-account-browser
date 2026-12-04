@@ -24,12 +24,14 @@ exports.run = async ctx => {
   // Optional synthetic suites share the same --self-test entry point as the regression below.
   if (process.argv.includes('--mock-acceptance')) return require('./mock-acceptance-test.cjs').run(ctx);
   if (process.argv.includes('--memory-check')) return require('./memory-test.cjs').run(ctx);
+  if (process.argv.includes('--windows-packaged-acceptance')) return require('./windows-packaged-acceptance-test.cjs').run(ctx);
   const { app, win, browser, store, root } = ctx;
   assert.equal(await win.webContents.executeJavaScript('!document.getElementById("all") && typeof window.coze.openAll === "undefined"'), true);
   assert.equal(await win.webContents.executeJavaScript('document.querySelector("footer") === null'), true);
   const cli = async (...args) => {
     const env={...process.env,ELECTRON_RUN_AS_NODE:'1'};
-    if (path.basename(process.execPath)==='CozeAccountBrowser') env.COZE_BROWSER_APP=path.resolve(path.dirname(process.execPath),'../..');
+    if (process.platform === 'win32') env.COZE_BROWSER_APP = process.execPath;
+    else if (path.basename(process.execPath) === 'CozeAccountBrowser') env.COZE_BROWSER_APP = path.resolve(path.dirname(process.execPath), '../..');
     const {stdout}=await execute(process.execPath,[path.join(__dirname,'../src/cli.cjs'),...args,'--data-root',root],{env,timeout:15000,maxBuffer:1024*1024});
     const reply=JSON.parse(stdout);assert.equal(reply.ok,true);return reply.result;
   };

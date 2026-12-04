@@ -86,7 +86,8 @@ test('restart restores the last account and safe path while preserving sidebar a
   next = new Store(root); assert.equal(next.sidebarCollapsed, true);
   assert.equal(next.startupSelection().accountId, next.accounts[4].id);
   assert.equal(fs.readFileSync(store.file, 'utf8'), metadata);
-  assert.equal(fs.statSync(store.uiFile).mode & 0o777, 0o600);
+  if(process.platform==='win32') assert.equal(require('../src/windows-private.cjs').own(store.uiFile),true);
+  else assert.equal(fs.statSync(store.uiFile).mode & 0o777, 0o600);
   assert.equal(fs.readFileSync(store.uiFile, 'utf8').includes('view=example'), false);
 });
 test('clearing synced identity keeps custom metadata, other accounts and fixed session paths across restart', t => {

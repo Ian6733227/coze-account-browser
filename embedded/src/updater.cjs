@@ -7,12 +7,47 @@ const {pipeline} = require('node:stream/promises');
 const {execFileSync, execFile, spawn} = require('node:child_process');
 const execute = require('node:util').promisify(execFile);
 const {atomicWrite} = require('./atomic-write.cjs');
-const {FEED_NAME, SERVER_FEED, GITHUB_API, newer, verifyManifest} = require('./update-protocol.cjs');
+const {platformFeeds, GITHUB_API, newer, verifyManifest, tryRuntimeIdentity} = require('./update-protocol.cjs');
 const {fingerprint, allowedTarget} = require('./update-helper.cjs');
+const {isWin, secureMkdir, secureChmod} = require('./platform.cjs');
+const {prepareBootstrapWork} = require('./update-bootstrap.cjs');
+const {archiveBundle, windowsPortableDir, windowsUpdateFolder, windowsExe} = require('./branding.cjs');
+
+async function extractZip(archive, destination) {
+  if (isWin) {
+    const quote = value => "'" + value.replace(/'/g, "''") + "'";
+    const ps = `Expand-Archive -LiteralPath ${quote(archive)} -DestinationPath ${quote(destination)} -Force`;
+    await execute('powershell.exe', ['-NoProfile', '-Command', ps], {timeout: 180000,env:require('./windows-shell.cjs').shellEnv()});
+    return;
+  }
+  await execute('/usr/bin/ditto', ['-x', '-k', archive, destination], {timeout: 120000});
+}
+
+function incomingBundlePath(stage) {
+  return isWin ? path.join(stage, windowsUpdateFolder) : path.join(stage, archiveBundle);
+}
+
+function stageOwnershipOk(stage, appPath) {
+  if (path.dirname(stage) !== path.dirname(appPath) || !path.basename(stage).startsWith('.ai-workbench-update-') ||
+      fs.realpathSync(stage) !== stage) return false;
+  if (isWin) return true;
+  return fs.lstatSync(stage).uid === process.getuid();
+}
+
+function processStartMarker() {
+  if (isWin) {
+    return execFileSync('powershell.exe', ['-NoProfile', '-Command',
+      `(Get-Process -Id ${process.pid} | Select-Object -ExpandProperty StartTime | Out-String).Trim()`],
+    {encoding: 'utf8', timeout: 15000,env:require('./windows-shell.cjs').shellEnv()}).trim();
+  }
+  return execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'lstart='], {encoding: 'utf8'}).trim();
+}
 
 class Updater {
-  constructor({root, version, appPath, publicKey, fetch = globalThis.fetch, onChange = () => {}}) {
+  constructor({root, version, appPath, publicKey, fetch = globalThis.fetch, onChange = () => {}, manifestExpect = null}) {
     Object.assign(this, {root, version, appPath, publicKey, fetch, onChange});
+    this.manifestExpect = manifestExpect || tryRuntimeIdentity() || require('./update-protocol.cjs').DARWIN_ARM64;
+    this._feeds = platformFeeds(this.manifestExpect);
     this.directory = path.join(root, 'Updates');
     this.state = {phase:'idle', message:'检查更新', version:null};
     this.checking = null; this.downloading = null; this.plan = null; this.timer = null; this.interval = null; this.launching = false;
@@ -26,24 +61,26 @@ class Updater {
     this.automatic = saved?.automatic !== false;
   }
   snapshot() { return {...this.state, source:this.source, automatic:this.automatic, lastResult:this.lastResult}; }
-  async verify(app, version) {
-    await execute(process.execPath,[path.join(__dirname,'update-helper.cjs'),'--verify-bundle',app,version],
+  async verify(app, version, manifestHash) {
+    await execute(process.execPath,[path.join(__dirname,'update-helper.cjs'),'--verify-bundle',app,version,...(manifestHash ? [manifestHash] : [])],
       {env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},timeout:45000,maxBuffer:1024*1024});
   }
   async restorePrepared() {
     try {
       const saved=JSON.parse(fs.readFileSync(this.preparedFile,'utf8'));
-      const data=verifyManifest(saved.envelope,this.publicKey),stage=saved.stage;
-      if(!newer(data.version,this.version) || path.dirname(stage)!==path.dirname(this.appPath) || !path.basename(stage).startsWith('.ai-workbench-update-') || fs.realpathSync(stage)!==stage || fs.lstatSync(stage).uid!==process.getuid())return false;
-      const incoming=path.join(stage,'智进化 AI 工作台.app');await this.verify(incoming,data.version);
-      this.available=data;this.prepared={stage,incoming,data};
+      const data=verifyManifest(saved.envelope,this.publicKey,this.manifestExpect),stage=saved.stage;
+      if(!newer(data.version,this.version) || !stageOwnershipOk(stage, this.appPath)) return false;
+      const incoming=incomingBundlePath(stage);
+      const manifestHash = isWin ? require('./windows-archive.cjs').archiveManifestHash(saved.archive, data) : null;
+      await this.verify(incoming,data.version,manifestHash);
+      this.available=data;this.prepared={stage,incoming,data,archive:saved.archive,envelope:saved.envelope,manifestHash};
       this.change({phase:'ready',message:'重启更新到 '+data.version,version:data.version});return true;
     }catch{return false;}
   }
   change(patch) { Object.assign(this.state, patch); this.onChange(this.snapshot()); }
   preferences(source, automatic) {
     if (!['auto','server','github'].includes(source) || typeof automatic !== 'boolean') throw new Error('更新设置无效。');
-    fs.mkdirSync(this.directory, {recursive:true, mode:0o700});
+    secureMkdir(this.directory);
     atomicWrite(this.preferencesFile, JSON.stringify({source, automatic}) + '\n');
     this.source = source; this.automatic = automatic; this.onChange(this.snapshot());
   }
@@ -60,7 +97,7 @@ class Updater {
   async github() {
     const release = await this.json(GITHUB_API);
     if (release.draft || release.prerelease) throw new Error('没有正式更新。');
-    const asset = release.assets?.find(asset => asset.name === FEED_NAME);
+    const asset = release.assets?.find(asset => asset.name === this._feeds.feedName);
     const prefix = 'https://github.com/Ian6733227/coze-account-browser/releases/download/';
     if (!asset?.browser_download_url?.startsWith(prefix)) throw new Error('此版本尚无自动更新说明。');
     return this.json(asset.browser_download_url);
@@ -77,8 +114,8 @@ class Updater {
     const sources = this.source === 'auto' ? ['server','github'] : [this.source];
     for (const source of sources) {
       try {
-        const envelope = source === 'server' ? await this.json(SERVER_FEED) : await this.github();
-        const data = verifyManifest(envelope, this.publicKey);
+        const envelope = source === 'server' ? await this.json(this._feeds.serverFeed) : await this.github();
+        const data = verifyManifest(envelope, this.publicKey, this.manifestExpect);
         this.available = data;this.envelope=envelope;
         const available = newer(data.version, this.version);
         this.change({phase:available ? 'available' : 'current', version:available ? data.version : null,
@@ -99,11 +136,13 @@ class Updater {
   }
   async performDownload() {
     const data = this.available;
-    if (!allowedTarget(this.appPath)) throw new Error('请先把应用放入应用程序目录，再使用自动安装。');
-    fs.accessSync(path.dirname(this.appPath), fs.constants.W_OK);
-    const stage = fs.mkdtempSync(path.join(path.dirname(this.appPath), '.ai-workbench-update-'));
-    fs.chmodSync(stage, 0o700);
-    const incoming = path.join(stage, '智进化 AI 工作台.app');
+    if (!allowedTarget(this.appPath)) throw new Error(isWin ? '请将便携版目录放在可写位置后再使用自动安装。' : '请先把应用放入应用程序目录，再使用自动安装。');
+    fs.accessSync(path.dirname(isWin ? this.appPath : this.appPath), fs.constants.W_OK);
+    const appParent = isWin ? path.dirname(this.appPath) : path.dirname(this.appPath);
+    const stage = fs.mkdtempSync(path.join(appParent, '.ai-workbench-update-'));
+    if (isWin) require('./windows-private.cjs').check(stage, true);
+    else secureChmod(stage, 0o700);
+    const incoming = incomingBundlePath(stage);
     this.change({phase:'downloading', message:'正在下载 ' + data.version + '…'});
     const preferred = this.state.resolvedSource === 'github' ? 'github.com' : 'soft.jiunai.tech';
     const urls = [...data.urls].sort((a,b) => Number(new URL(b).hostname === preferred) - Number(new URL(a).hostname === preferred));
@@ -127,16 +166,17 @@ class Updater {
         } catch { /* Retain partial files only inside our own private staging folder. */ }
       }
       if (!downloaded) throw new Error('下载失败，请稍后重试或切换更新来源。');
-      await execute('/usr/bin/ditto', ['-x','-k',downloaded,stage], {timeout:120000});
-      await this.verify(incoming, data.version);
-      fs.mkdirSync(this.directory,{recursive:true,mode:0o700});
-      atomicWrite(this.preparedFile,JSON.stringify({stage,envelope:this.envelope}));
-      for(const name of fs.readdirSync(stage))if(/^download-\d+\.zip$/.test(name))fs.unlinkSync(path.join(stage,name));
-      this.prepared = {stage, incoming, data};
+      await extractZip(downloaded, stage);
+      const manifestHash = isWin ? require('./windows-archive.cjs').archiveManifestHash(downloaded, data) : null;
+      await this.verify(incoming, data.version, manifestHash);
+      secureMkdir(this.directory);
+      atomicWrite(this.preparedFile,JSON.stringify({stage,envelope:this.envelope,...(isWin ? {archive:downloaded} : {})}));
+      for(const name of fs.readdirSync(stage))if(!isWin && /^download-\d+\.zip$/.test(name))fs.unlinkSync(path.join(stage,name));
+      this.prepared = {stage, incoming, data, archive:downloaded, envelope:this.envelope, manifestHash};
       this.change({phase:'ready', message:'重启更新到 ' + data.version, version:data.version});
       return this.snapshot();
     } catch (error) {
-      fs.rmSync(stage,{recursive:true,force:true}); // Only this invocation's newly created staging directory.
+      fs.rmSync(stage,{recursive:true,force:true});
       this.change({phase:'error', message:error.message});
       throw error;
     }
@@ -145,19 +185,32 @@ class Updater {
     if (this.state.phase !== 'ready' || !this.prepared || this.plan || this.launching) throw new Error('更新尚未准备好。');
     this.launching = true;
     try {
-      const {stage, incoming, data} = this.prepared;
-      const work = fs.mkdtempSync(path.join(stage,'installer-'));
-      await this.verify(incoming, data.version);
+      const {stage, incoming, data, archive, envelope, manifestHash} = this.prepared;
+      let work, bootstrapExe;
+      if (isWin) {
+        const portableRoot = fs.existsSync(path.join(this.appPath, windowsExe)) ? this.appPath : path.dirname(this.appPath);
+        ({ work, bootstrapExe } = prepareBootstrapWork({ portableRoot, srcDir: __dirname }));
+      } else {
+        work = fs.mkdtempSync(path.join(stage, 'installer-'));
+        for (const name of ['update-helper.cjs', 'update-helper-darwin.cjs', 'update-protocol.cjs', 'branding.cjs', 'platform.cjs']) {
+          fs.copyFileSync(path.join(__dirname, name), path.join(work, name));
+        }
+        bootstrapExe = process.execPath;
+      }
+      await this.verify(incoming, data.version, manifestHash);
       const nonce = crypto.randomBytes(24).toString('hex');
-      const started = execFileSync('/bin/ps', ['-p',String(process.pid),'-o','lstart='], {encoding:'utf8'}).trim();
-      const plan = {target:this.appPath, incoming, backup:path.join(stage,'previous.app'), oldVersion:this.version,
-        version:data.version, expected:fingerprint(this.appPath), pid:process.pid, started, nonce, relaunchArgs:['--data-root',this.root,...(this.testRelaunchArgs || [])], result:this.resultFile, shutdown:path.join(work,'shutdown-ok')};
-      for (const name of ['update-helper.cjs','update-protocol.cjs']) fs.copyFileSync(path.join(__dirname,name),path.join(work,name));
+      const started = processStartMarker();
+      const backupName = isWin ? 'previous' : 'previous.app';
+      const plan = {target:this.appPath, incoming, backup:path.join(stage, backupName), oldVersion:this.version,
+        version:data.version, expected:fingerprint(this.appPath), pid:process.pid, started, nonce,
+        relaunchArgs:['--data-root',this.root,...(this.testRelaunchArgs || [])], result:this.resultFile,
+        ...(isWin ? {archive,envelope} : {}),
+        shutdown:path.join(work,'shutdown-ok'), platform: isWin ? 'win32' : 'darwin'};
       const planFile = path.join(work,'plan.json');
       fs.writeFileSync(planFile, JSON.stringify(plan), {mode:0o600, flag:'wx'});
       const log = fs.openSync(path.join(work,'installer.log'), 'a', 0o600);
-      const child = spawn(process.execPath, [path.join(work,'update-helper.cjs'),planFile],
-        {env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}, detached:true, stdio:['ignore',log,log]});
+      const child = spawn(bootstrapExe, [path.join(work,'update-helper.cjs'),planFile],
+        {env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}, cwd: work, detached:true, stdio:['ignore',log,log], ...(isWin ? {windowsHide: true} : {})});
       fs.closeSync(log);
       await new Promise((resolve,reject) => { child.once('spawn',resolve); child.once('error',reject); });
       child.unref();

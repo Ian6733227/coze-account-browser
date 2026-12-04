@@ -58,7 +58,7 @@ function dispatcher({browser,store,win,version,updater,isBusy = () => false}) {
     if (!request || request.v !== 1 || typeof request.requestId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(request.requestId)) fail('INVALID_REQUEST','请求协议不正确。');
     if (!COMMANDS.has(request.command)) fail('UNSUPPORTED_COMMAND','不支持该控制命令。');
     const fields = {status:[],accounts:[],switch:['account'],open:['account','url'],'open-all':[],sidebar:['collapsed']}[request.command];
-    if (Object.keys(request).some(key => !['v','requestId','command',...fields].includes(key))) fail('INVALID_REQUEST','请求包含不支持的参数。');
+    if (Object.keys(request).some(key => !['v','requestId','command','auth',...fields].includes(key))) fail('INVALID_REQUEST','请求包含不支持的参数。');
     if (!['status','accounts'].includes(request.command) && (isBusy() || browser.overlay)) fail('UI_BUSY','请先保存或取消正在打开的编辑/确认窗口。');
     if (request.command === 'accounts') return {protocolVersion:1,accounts:snapshot(browser,store,version,updater).accounts};
     if (request.command === 'switch') browser.select(resolveAccount(store,request.account).id);

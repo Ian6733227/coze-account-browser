@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 'use strict';
-const os = require('node:os'), path = require('node:path');
-const { existsSync } = require('node:fs');
+const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { request, endpoint } = require('./control-transport.cjs');
 const version = require('../package.json').version;
 const { checkedVersion } = require('./compatibility.cjs');
+const { defaultDataRoot, isWin, packagedAppRoot, resolveGuiExecutable } = require('./platform.cjs');
 const HELP = `coze-browser — 智进化 AI 聚合工作台本机控制 CLI ${version}
   coze-browser launch                         启动应用并等待控制通道就绪
   coze-browser accounts                       列出账号编号、固定ID、名称与运行状态
@@ -14,14 +14,14 @@ const HELP = `coze-browser — 智进化 AI 聚合工作台本机控制 CLI ${ve
   coze-browser open <HTTPS链接> [--account N]  在指定/当前账号内新增或切回页面
   coze-browser open-all                       打开全部未停用账号
   coze-browser sidebar collapse|expand        收起/展开账号侧栏
-  coze-browser endpoint                       查询本机Unix socket路径
+  coze-browser endpoint                       查询本机 IPC 端点（Unix socket 或 Windows 命名管道）
   coze-browser --version
 所有控制结果为JSON；--json可显式标记。失败退出码1，参数错误退出码2。
 可选：--data-root <专属资料目录>，--timeout <毫秒，100–30000，默认10000>。
 open返回已开始导航，页面完成需查询status；不代表网站任务完成。
 `;
 function parse(args) {
-  const words = []; let root = path.join(os.homedir(),'Library/Application Support/CozeAccountsBrowser'), account, timeout = 10000;
+  const words = []; let root = defaultDataRoot(), account, timeout = 10000;
   for (let i=0;i<args.length;i++) {
     const arg = args[i];
     if (['--data-root','--account','--timeout'].includes(arg)) {
@@ -47,25 +47,28 @@ function parse(args) {
 async function launch(root,timeout) {
   try { return checkedVersion(await request(root,'status',{},Math.min(1000,timeout)),version); }
   catch (error) { if (!['ENOENT','ECONNREFUSED'].includes(error.code)) throw error; }
-  // An available private endpoint already proves this profile is running.
-  // Starting another GUI here can race a quit and unexpectedly reopen it.
   try { return checkedVersion(await request(root,'status',{},Math.min(1000,timeout)),version); }
   catch (error) {
     if (!['ENOENT','ECONNREFUSED'].includes(error.code)) throw error;
   }
-  const appNames = ['智进化 AI 聚合工作台.app', '智进化 AI 工作台.app', '扣子账号浏览器.app'];
-  const candidates = [path.join(os.homedir(), 'Applications'), '/Applications']
-    .flatMap(directory => appNames.map(name => path.join(directory, name)));
-  const appPath = process.env.COZE_BROWSER_APP || candidates.find(candidate =>
-    existsSync(path.join(candidate, 'Contents/MacOS/CozeAccountBrowser'))
-  ) || candidates[0];
-  await new Promise((resolve,reject) => {
-    const custom = root !== path.join(os.homedir(),'Library/Application Support/CozeAccountsBrowser');
-    // The bundled CLI runs Electron as Node; that mode must not reach the GUI.
-    const launchEnv = { ...process.env }; delete launchEnv.ELECTRON_RUN_AS_NODE;
-    const child = spawn('/usr/bin/open',['-n','-a',appPath,...(custom ? ['--args','--data-root',root] : [])],{stdio:'ignore',env:launchEnv});
-    child.once('error',reject); child.once('exit',code => code===0 ? resolve() : reject(new Error('应用未能启动。')));
-  });
+  const defaultRoot = defaultDataRoot();
+  const custom = path.resolve(root) !== path.resolve(defaultRoot);
+  const launchEnv = { ...process.env }; delete launchEnv.ELECTRON_RUN_AS_NODE;
+  if (isWin) {
+    const packaged = packagedAppRoot(path.join(__dirname));
+    const exe = resolveGuiExecutable(path.join(packaged, 'CozeAccountBrowser.exe'));
+    const args = custom ? ['--data-root', root] : [];
+    await new Promise((resolve,reject) => {
+      const child = spawn(exe, args, {stdio:'ignore', env: launchEnv, detached: true, windowsHide: true});
+      child.once('error',reject); child.once('spawn',()=>{ child.unref(); resolve(); });
+    });
+  } else {
+    const appPath = process.env.COZE_BROWSER_APP || resolveGuiExecutable(packagedAppRoot(path.join(__dirname)));
+    await new Promise((resolve,reject) => {
+      const child = spawn('/usr/bin/open',['-n','-a',appPath,...(custom ? ['--args','--data-root',root] : [])],{stdio:'ignore',env:launchEnv});
+      child.once('error',reject); child.once('exit',code => code===0 ? resolve() : reject(new Error('应用未能启动。')));
+    });
+  }
   const deadline=Date.now()+timeout;
   while (Date.now()<deadline) {
     try { const result=await request(root,'status',{},Math.min(1000,deadline-Date.now())); if(result.ok)return checkedVersion(result,version); }

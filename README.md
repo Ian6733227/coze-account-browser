@@ -8,7 +8,7 @@
 
 [查看已发布版本](https://github.com/Ian6733227/coze-account-browser/releases/latest) · [使用说明](USAGE.md) · [CLI 控制](CONTROL-CLI.md) · [问题反馈](https://github.com/Ian6733227/coze-account-browser/issues)
 
-适用于 **Apple 芯片 Mac，macOS 13 或更高版本**。基于 Electron/Chromium，不需要另装 Chrome 或 Node.js。由智进化开发的独立工具；安装包使用 ad-hoc 签名，尚无 Developer ID 签名与 Apple 公证。没有提供 Intel Mac、Windows 或 Linux 安装包。
+适用于 **Apple 芯片 Mac，macOS 13 或更高版本**；**Windows 10/11 x64 便携版候选**见 [WINDOWS.md](WINDOWS.md)（与 macOS 资料目录独立，不迁移 Mac 登录）。基于 Electron 44.5.1 / Chromium，不需要另装 Chrome 或 Node.js。由智进化开发的独立工具；macOS 安装包使用 ad-hoc 签名，尚无 Developer ID 签名与 Apple 公证。暂无 Intel Mac 或 Linux 安装包。
 
 ## 可以做什么
 

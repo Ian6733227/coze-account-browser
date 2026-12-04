@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), crypto = require('node:crypto');
 const {execFileSync} = require('node:child_process');
 const {Updater} = require('../src/updater.cjs');
-const {APP_ID, SERVER_FEED, GITHUB_API, FEED_NAME, newer, verifyManifest, allowedDownload} = require('../src/update-protocol.cjs');
+const {APP_ID, platformFeeds, GITHUB_API, newer, verifyManifest, allowedDownload} = require('../src/update-protocol.cjs');
+const {feedName, serverFeed} = platformFeeds();
 const {install, fingerprint, verifyBundle, waitForShutdown} = require('../src/update-helper.cjs');
 const {Store} = require('../src/store.cjs');
 function fixture(t) {
@@ -13,7 +14,8 @@ function fixture(t) {
   const keys=crypto.generateKeyPairSync('ed25519');
   const publicKey=keys.publicKey.export({type:'spki',format:'pem'});
   const sign=data=>{const b=Buffer.from(JSON.stringify(data));return {payload:b.toString('base64'),signature:crypto.sign(null,b,keys.privateKey).toString('base64')};};
-  const data={schema:1,appId:APP_ID,platform:'darwin',arch:'arm64',version:'2.4.15',size:3,
+  const {platform, arch} = platformFeeds();
+  const data={schema:1,appId:APP_ID,platform,arch,version:'2.4.15',size:3,
     sha256:crypto.createHash('sha256').update('zip').digest('hex'),
     urls:['https://soft.jiunai.tech/download/zhijinhua-ai-workbench-2415','https://github.com/Ian6733227/coze-account-browser/releases/download/v2.4.15/test.zip']};
   return {root,publicKey,sign,data};
@@ -33,8 +35,8 @@ test('automatic source fallback and in-flight checks are serialized',async t=>{
   const f=fixture(t),calls=[];
   const updater=new Updater({...f,version:'2.4.14',fetch:async url=>{
     calls.push(url);
-    if(url===SERVER_FEED)throw new Error('offline server');
-    if(url===GITHUB_API)return Response.json({assets:[{name:FEED_NAME,browser_download_url:f.data.urls[1]}]});
+    if(url===serverFeed)throw new Error('offline server');
+    if(url===GITHUB_API)return Response.json({assets:[{name:feedName,browser_download_url:f.data.urls[1]}]});
     return Response.json(f.sign(f.data));
   }});
   const [a,b]=await Promise.all([updater.check(),updater.check()]);
@@ -47,8 +49,8 @@ test('automatic source fallback and in-flight checks are serialized',async t=>{
 test('automatic mode can find a newer GitHub release when the server feed is stale',async t=>{
   const f=fixture(t);
   const updater=new Updater({...f,version:'2.4.14',fetch:async url=>{
-    if(url===SERVER_FEED)return Response.json(f.sign({...f.data,version:'2.4.13'}));
-    if(url===GITHUB_API)return Response.json({assets:[{name:FEED_NAME,browser_download_url:f.data.urls[1]}]});
+    if(url===serverFeed)return Response.json(f.sign({...f.data,version:'2.4.13'}));
+    if(url===GITHUB_API)return Response.json({assets:[{name:feedName,browser_download_url:f.data.urls[1]}]});
     return Response.json(f.sign(f.data));
   }});
   assert.equal((await updater.check()).version,'2.4.15');
@@ -80,7 +82,7 @@ test('native download verification, fallback and replacement preserve the existi
   execFileSync('/usr/bin/ditto',['-c','-k','--keepParent',incoming,archive]);
   const bytes=fs.readFileSync(archive),data={...f.data,size:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
   const updater=new Updater({...f,version:'2.4.14',appPath:target,fetch:async url=>{
-    if(url===SERVER_FEED)return Response.json(f.sign(data));
+    if(url===serverFeed)return Response.json(f.sign(data));
     if(url===data.urls[0])throw new Error('first download offline');
     return new Response(bytes);
   }});
@@ -102,7 +104,8 @@ test('native download verification, fallback and replacement preserve the existi
   assert.equal((await install(plan)).phase,'installed');
   verifyBundle(target,'2.4.15');verifyBundle(plan.backup,'2.4.14');
   const afterInstall=fingerprint(target);
-  const bad=new Updater({...f,version:'2.4.14',appPath:target,fetch:async url=>url===SERVER_FEED?Response.json(f.sign(data)):new Response(Buffer.from('bad'))});
+  fs.rmSync(path.join(f.root,'Updates'),{recursive:true,force:true});
+  const bad=new Updater({...f,version:'2.4.14',appPath:target,fetch:async url=>url===serverFeed?Response.json(f.sign(data)):new Response(Buffer.from('bad'))});
   await bad.check();await assert.rejects(bad.download(),/下载失败/);
   assert.equal(bad.state.phase,'error');
   assert.equal(fingerprint(target),afterInstall);

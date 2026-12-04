@@ -28,7 +28,8 @@ test('review: failed UI rename preserves UI disk and memory and leaves no own te
 test('review: restrictive umask still produces private owner-readable/writable account and UI files',t=>{
  const {store}=fixture(t),previous=process.umask(0o777);
  try{store.edit(store.accounts[0].id,'合成私有名称','');store.setSidebarCollapsed(true);}finally{process.umask(previous);}
- assert.equal(fs.statSync(store.file).mode&0o777,0o600);assert.equal(fs.statSync(store.uiFile).mode&0o777,0o600);
+ if(process.platform==='win32'){assert.equal(require('../src/windows-private.cjs').own(store.file),true);assert.equal(require('../src/windows-private.cjs').own(store.uiFile),true);}
+ else {assert.equal(fs.statSync(store.file).mode&0o777,0o600);assert.equal(fs.statSync(store.uiFile).mode&0o777,0o600);}
 });
 test('review: invalid existing config is preserved and never replaced by defaults',t=>{
  const {store,root}=fixture(t);const bad=Buffer.from('{invalid dummy config');fs.writeFileSync(store.file,bad);assert.throws(()=>new Store(root),e=>e.message.includes(root)&&e.message.includes('请截图此提示联系维护者')&&!e.message.includes('invalid dummy config'));assert.deepEqual(fs.readFileSync(store.file),bad);assert.equal(fs.readdirSync(root).some(n=>n.includes('.tmp-')),false);

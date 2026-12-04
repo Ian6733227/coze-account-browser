@@ -5,6 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { safeResumeURL } = require('./resume.cjs');
 const { platforms, knownPlatform, matchesPlatform } = require('./platforms.cjs');
 const { atomicWrite } = require('./atomic-write.cjs');
+const { secureMkdir } = require('./platform.cjs');
 const { knownTheme } = require('./themes.cjs');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 function imageValue(value) { return typeof value === 'string' && value.length <= 160000 && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value) ? value : ''; }
@@ -32,7 +33,7 @@ class Store {
   constructor(root, legacyFile = null) {
     this.root = root;
     this.file = path.join(root, 'accounts.json');
-    fs.mkdirSync(root, { recursive: true, mode: 0o700 }); fs.chmodSync(root, 0o700);
+    secureMkdir(root);
     this.uiFile = path.join(root, 'ui-state.json');
     let ui = {};
     try { ui = JSON.parse(fs.readFileSync(this.uiFile, 'utf8')) || {}; } catch { /* Old or malformed UI state is optional. */ }

@@ -21,6 +21,7 @@ fs.copyFileSync(path.join(root, 'assets/ZhijinhuaApp.icns'), path.join(app, 'Con
 const appSource = path.join(app, 'Contents/Resources/app'); fs.mkdirSync(appSource, { recursive: true });
 for (const dir of ['src', 'ui', 'assets', 'bin']) run('ditto', ['--norsrc', '--noextattr', path.join(root, dir), path.join(appSource, dir)]);
 fs.writeFileSync(path.join(appSource, 'package.json'), JSON.stringify({ name: 'coze-account-browser', productName: internalName, version, main: 'src/main.cjs', private: true }, null, 2));
+fs.copyFileSync(path.join(root, 'src/app-identity.json'), path.join(appSource, 'app-identity.json'));
 // Self-test code is included to verify the installed bundle with synthetic profiles.
 run('ditto', ['--norsrc', '--noextattr', path.join(root, 'test'), path.join(appSource, 'test')]);
 for (const name of ['LICENSE', 'LICENSES.chromium.html']) {

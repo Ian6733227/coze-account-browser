@@ -1,6 +1,6 @@
 # 本机浏览器控制 CLI / IPC v1
 
-适用：智进化 AI 聚合工作台，Apple Silicon macOS。此入口控制本机浏览器，不调用官方Coze CLI，也不发送扣子对话消息。
+适用：智进化 AI 聚合工作台（Apple Silicon macOS；Windows x64 见 [WINDOWS.md](WINDOWS.md)）。此入口控制本机浏览器，不调用官方Coze CLI，也不发送扣子对话消息。
 
 ## 使用
 
@@ -23,7 +23,7 @@
 
 账号编辑或确认窗口打开时，修改类命令返回UI_BUSY，请先完成当前操作；status/accounts仍可查。status的账号running只表示网页已打开，不证明登录有效。
 
-默认只控制当前用户的正常资料目录；`--data-root /absolute/path`可连接单独测试实例，不能用于读取或复制登录资料。请求默认10秒超时，可设`--timeout 100–30000`。超时后先查询状态，不自动重发修改命令。launch启动应用并等待接口就绪，旧版仍运行时需要正常退出再launch。不会自动杀进程、退出网页或清除登录。
+默认资料目录：macOS `~/Library/Application Support/CozeAccountsBrowser`；Windows `%APPDATA%\CozeAccountsBrowser`。`--data-root` 可连接单独测试实例，不能用于读取或复制登录资料。请求默认10秒超时，可设`--timeout 100–30000`。超时后先查询状态，不自动重发修改命令。launch启动应用并等待接口就绪，旧版仍运行时需要正常退出再launch。不会自动杀进程、退出网页或清除登录。
 
 ## 直接IPC
 

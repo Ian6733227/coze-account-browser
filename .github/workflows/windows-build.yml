@@ -1,0 +1,49 @@
+name: windows-build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'embedded/**'
+      - '.github/workflows/windows-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: embedded
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: embedded/package-lock.json
+      - name: Install dependencies (scripts disabled)
+        run: npm ci --ignore-scripts
+      - name: Download pinned Electron runtime
+        run: node node_modules/electron/install.js
+      - name: Unit tests
+        run: node --test "test/*.test.cjs"
+      - name: Package portable ZIP
+        run: node scripts/package-win.cjs
+      - name: Native synthetic check
+        run: node scripts/windows-native-check.cjs
+      - name: Native detached update and cookie persistence
+        run: node scripts/windows-update-e2e-run.cjs
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zhijinhua-windows-x64-candidate
+          path: |
+            embedded/dist/智进化 AI 聚合工作台-2.4.15-windows-x64.zip
+            embedded/dist/build-windows.json
+            embedded/dist/windows-check-manifest.json
+            embedded/dist/windows-update-e2e.json
+            embedded/dist/ZhijinhuaAIWorkbench-2.4.15-update-windows-x64.zip

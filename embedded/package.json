@@ -19,6 +19,7 @@
     "test:delete": "node scripts/delete-check.cjs"
   },
   "devDependencies": {
-    "electron": "44.5.1"
+    "electron": "44.5.1",
+    "rcedit": "4.0.1"
   }
 }

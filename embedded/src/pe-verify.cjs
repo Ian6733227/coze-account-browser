@@ -22,8 +22,8 @@ function verifyPeX64(exePath, { productVersion, fileVersion, internalName } = {}
 
   if (productVersion || fileVersion || internalName) {
     const info = readVersionInfo(exePath);
-    if (productVersion && info.productVersion !== productVersion) throw new Error('FileVersion/Product 不匹配。');
-    if (fileVersion && info.fileVersion !== fileVersion) throw new Error('FileVersion 不匹配。');
+    if (productVersion && info.productVersion !== productVersion) throw new Error('ProductVersion 不匹配：' + JSON.stringify({expected:productVersion,actual:info.productVersion}));
+    if (fileVersion && info.fileVersion !== fileVersion) throw new Error('FileVersion 不匹配：' + JSON.stringify({expected:fileVersion,actual:info.fileVersion}));
     if (internalName && info.internalName && !info.internalName.includes(internalName.slice(0, 8))) {
       throw new Error('内部名称元数据不匹配。');
     }
@@ -35,13 +35,13 @@ function readVersionInfo(exePath) {
   try {
     const { execFileSync } = require('node:child_process');
     const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
-      `$i=(Get-Item -LiteralPath ${"\'" + exePath.replace(/'/g, "''") + "\'"}).VersionInfo;` +
+      `$i=[System.Diagnostics.FileVersionInfo]::GetVersionInfo(${"\'" + exePath.replace(/'/g, "''") + "\'"});` +
       '@{ProductVersion=$i.ProductVersion;FileVersion=$i.FileVersion;CompanyName=$i.CompanyName;ProductName=$i.ProductName;InternalName=$i.InternalName} | ConvertTo-Json -Compress'],
-    { env:shellEnv(), encoding: 'utf8', timeout: 15000 }).trim();
+    { env:shellEnv(), encoding: 'utf8', timeout: 45000, windowsHide:true }).trim();
     const raw = JSON.parse(out);
     return Object.fromEntries(Object.entries(raw).map(([key, value]) => [key[0].toLowerCase() + key.slice(1), value]));
-  } catch {
-    return {};
+  } catch (cause) {
+    throw new Error('无法读取可执行程序版本信息。', {cause});
   }
 }
 

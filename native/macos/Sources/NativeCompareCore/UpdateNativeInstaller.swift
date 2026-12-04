@@ -24,6 +24,7 @@ public struct UpdateInstallPlan: Codable, Sendable {
     public let shutdownStartedAt: TimeInterval?
     public let shutdownPid: Int32?
     public let quarantineRoot: String?
+    public let incomingFingerprint: String?
 
     public init(
         target: String, incoming: String, backup: String, oldVersion: String, version: String,
@@ -31,7 +32,7 @@ public struct UpdateInstallPlan: Codable, Sendable {
         result: String? = nil, relaunchArgs: [String]? = nil,
         helperPath: String? = nil, readyMarker: String? = nil, lockPath: String? = nil,
         appId: String? = nil, bundleId: String? = nil, candidateDataRoot: String? = nil,
-        shutdownStartedAt: TimeInterval? = nil, shutdownPid: Int32? = nil, quarantineRoot: String? = nil
+        shutdownStartedAt: TimeInterval? = nil, shutdownPid: Int32? = nil, quarantineRoot: String? = nil, incomingFingerprint: String? = nil
     ) {
         self.target = target
         self.incoming = incoming
@@ -54,6 +55,7 @@ public struct UpdateInstallPlan: Codable, Sendable {
         self.shutdownStartedAt = shutdownStartedAt
         self.shutdownPid = shutdownPid
         self.quarantineRoot = quarantineRoot
+        self.incomingFingerprint = incomingFingerprint
     }
 }
 
@@ -150,6 +152,29 @@ public enum UpdateNativeInstaller {
     }
 
     public static func execute(plan: UpdateInstallPlan, identity: AppIdentity) throws -> [String: String] {
+        guard let root = plan.candidateDataRoot, let helper = plan.helperPath,
+              let bundleId = plan.bundleId, plan.appId == identity.appId, plan.pid > 0,
+              let running = Bundle.main.executableURL?.resolvingSymlinksInPath(),
+              running.path == URL(fileURLWithPath: helper).resolvingSymlinksInPath().path else {
+            throw UpdateError.manifestRejected("更新助手运行身份不匹配")
+        }
+        let base = URL(fileURLWithPath: root, isDirectory: true)
+        let resolved = base.resolvingSymlinksInPath().path
+        let outputs = [plan.shutdown, plan.readyMarker, plan.lockPath, plan.result]
+        guard outputs.allSatisfy({ path in
+            guard let path else { return false }
+            let url = URL(fileURLWithPath: path)
+            return url.deletingLastPathComponent().resolvingSymlinksInPath().path == resolved
+        }), plan.readyMarker.map({ !FileManager.default.fileExists(atPath: $0) }) == true else {
+            throw UpdateError.manifestRejected("更新回执路径无效或已占用")
+        }
+        if bundleId.hasPrefix(identity.bundleId + ".qa.") {
+            try verifyQAPlan(plan: plan, root: base, identity: identity)
+        } else {
+            guard bundleId == identity.bundleId, UpdateVerifier.checkFeedPublished(config: UpdateVerifier.loadUpdateConfig()) else {
+                throw UpdateError.manifestRejected("原生正式更新通道尚未启用")
+            }
+        }
         let quarantine = URL(fileURLWithPath: plan.quarantineRoot ?? URL(fileURLWithPath: plan.backup).deletingLastPathComponent().path, isDirectory: true)
         try UpdateInstallPlanValidator.validate(
             target: URL(fileURLWithPath: plan.target),
@@ -173,7 +198,10 @@ public enum UpdateNativeInstaller {
         guard try fingerprint(app: URL(fileURLWithPath: plan.target)) == plan.expected else {
             throw UpdateError.manifestRejected("CAS 指纹不匹配")
         }
-        let bundleId = plan.bundleId ?? identity.bundleId
+        guard let expectedIncoming = plan.incomingFingerprint,
+              try fingerprint(app: URL(fileURLWithPath: plan.incoming)) == expectedIncoming else {
+            throw UpdateError.manifestRejected("入包指纹变化")
+        }
         return try installLocked(plan: plan, bundleId: bundleId)
     }
 
@@ -202,28 +230,67 @@ public enum UpdateNativeInstaller {
             moved = true
             try FileManager.default.moveItem(at: incoming, to: target)
             try verifyBundle(app: target, expectedVersion: plan.version, expectedBundleId: bundleId)
-            if let ready = plan.readyMarker {
-                let readyURL = URL(fileURLWithPath: ready)
-                let payload: [String: Any] = [
-                    "nonce": plan.nonce, "version": plan.version, "bundleId": bundleId,
-                    "dataRoot": plan.candidateDataRoot ?? "", "at": Date().timeIntervalSince1970
-                ]
-                try AtomicFileWriter.write(try JSONSerialization.data(withJSONObject: payload), to: readyURL)
-            }
-            try relaunchIfNeeded(plan: plan, target: target)
+            let child = try startApp(target: target, args: plan.relaunchArgs ?? ["--data-root", plan.candidateDataRoot!])
+            try waitReady(plan: plan, bundleId: bundleId, child: child)
             return ["phase": "installed", "version": plan.version, "backup": plan.backup]
         } catch {
-            try rollback(plan: plan, moved: moved, quarantine: quarantine)
-            throw error
+            guard moved else { throw error }
+            try rollback(plan: plan, moved: true, quarantine: quarantine)
+            if bundleId.contains(".qa.") {
+                let child = try startApp(target: target, args: ["--qa-update-rollback", plan.candidateDataRoot!])
+                child.waitUntilExit()
+                guard child.terminationStatus == 0 else { throw UpdateError.manifestRejected("回退版本无法启动") }
+            } else {
+                _ = try startApp(target: target, args: ["--data-root", plan.candidateDataRoot!])
+            }
+            return ["phase": "rolled_back", "version": plan.oldVersion, "reason": error.localizedDescription]
         }
     }
 
-    private static func relaunchIfNeeded(plan: UpdateInstallPlan, target: URL) throws {
-        guard let args = plan.relaunchArgs else { return }
+    public static func verifyQAPlan(plan: UpdateInstallPlan, root: URL, identity: AppIdentity) throws {
+        let resolved = root.resolvingSymlinksInPath()
+        let attrs = try FileManager.default.attributesOfItem(atPath: resolved.path)
+        let owned = resolved.appendingPathComponent("OWNED.marker")
+        let markerAttrs = try FileManager.default.attributesOfItem(atPath: owned.path)
+        let paths: [String?] = [plan.target, plan.incoming, plan.backup, plan.helperPath, plan.quarantineRoot,
+                                plan.shutdown, plan.result, plan.readyMarker, plan.lockPath]
+        guard resolved.lastPathComponent.hasPrefix("native-updater-qa-"),
+              (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+              (attrs[.posixPermissions] as? NSNumber)?.intValue == 0o700,
+              markerAttrs[.type] as? FileAttributeType == .typeRegular,
+              try String(contentsOf: owned, encoding: .utf8) == plan.nonce,
+              plan.bundleId?.hasPrefix(identity.bundleId + ".qa.") == true,
+              paths.allSatisfy({ value in
+                  guard let value else { return false }
+                  let path = URL(fileURLWithPath: value).standardizedFileURL
+                  return path.path.hasPrefix(resolved.path + "/") && path.resolvingSymlinksInPath().path == path.path
+              }) else { throw UpdateError.manifestRejected("超出合成更新目录") }
+    }
+
+    private static func startApp(target: URL, args: [String]) throws -> Process {
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        proc.arguments = ["-n", target.path, "--args"] + args
+        proc.executableURL = try mainExecutable(in: target)
+        proc.arguments = args
         try proc.run()
+        return proc
+    }
+
+    private static func waitReady(plan: UpdateInstallPlan, bundleId: String, child: Process) throws {
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
+        let ready = URL(fileURLWithPath: plan.readyMarker!)
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if let bytes = try? Data(contentsOf: ready),
+               let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: String] {
+                guard fields["nonce"] == plan.nonce, fields["version"] == plan.version,
+                      fields["bundleId"] == bundleId, fields["dataRoot"] == plan.candidateDataRoot else {
+                    throw UpdateError.manifestRejected("新程序就绪回执不匹配")
+                }
+                return
+            }
+            if !child.isRunning { throw UpdateError.manifestRejected("新程序未就绪即退出") }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        throw UpdateError.manifestRejected("新程序就绪超时")
     }
 
     private static func rollback(plan: UpdateInstallPlan, moved: Bool, quarantine: URL) throws {
@@ -235,9 +302,6 @@ public enum UpdateNativeInstaller {
         }
         if moved, FileManager.default.fileExists(atPath: backup.path) {
             try FileManager.default.moveItem(at: backup, to: target)
-        }
-        if let ready = plan.readyMarker, FileManager.default.fileExists(atPath: ready) {
-            try FileManager.default.removeItem(atPath: ready)
         }
     }
 
@@ -252,6 +316,11 @@ public enum UpdateNativeInstaller {
         }
         let receipt = try ShutdownReceiptReader.read(url: URL(fileURLWithPath: plan.shutdown))
         try ShutdownReceiptReader.validate(receipt: receipt, plan: plan)
+        let age = Date().timeIntervalSince1970 - receipt.at
+        guard receipt.owner == String(getuid()), receipt.pid == plan.pid, (0...600).contains(age),
+              let expectedStart = plan.shutdownStartedAt, let start = receipt.startedAt, abs(expectedStart - start) < 1 else {
+            throw UpdateError.shutdownMismatch("退出收据不完整、归属不匹配或过期")
+        }
     }
 
     private static func processGone(_ pid: Int32) -> Bool {
@@ -269,7 +338,7 @@ public enum UpdateNativeInstaller {
         return fd
     }
 
-    static func plistValue(app: URL, key: String) throws -> String {
+    public static func plistValue(app: URL, key: String) throws -> String {
         let plist = app.appendingPathComponent("Contents/Info.plist")
         let data = try Data(contentsOf: plist)
         let plistObj = try PropertyListSerialization.propertyList(from: data, format: nil)

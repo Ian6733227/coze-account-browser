@@ -120,7 +120,8 @@ public enum NativeUpdateService {
             candidateDataRoot: paths.root.path,
             shutdownStartedAt: shutdownStartedAt,
             shutdownPid: pid,
-            quarantineRoot: quarantineRoot.path
+            quarantineRoot: quarantineRoot.path,
+            incomingFingerprint: try UpdateNativeInstaller.fingerprint(app: incomingApp)
         )
     }
 }
@@ -221,9 +222,11 @@ enum UpdateInstallPlanValidator {
     }
 
     static func isQATarget(target: URL, root: URL, identity: AppIdentity) throws -> Bool {
-        let marker = root.appendingPathComponent(identity.candidateRootMarker)
-        guard FileManager.default.fileExists(atPath: marker.path) else { return false }
-        guard target.path.hasPrefix(root.path + "/") else { return false }
+        let ownerRoot = root.deletingLastPathComponent()
+        let marker = ownerRoot.appendingPathComponent("OWNED.marker")
+        guard FileManager.default.fileExists(atPath: marker.path),
+              ownerRoot.lastPathComponent.hasPrefix("native-updater-qa-"),
+              target.path.hasPrefix(ownerRoot.path + "/") else { return false }
         let bundleId = try UpdateNativeInstaller.plistValue(app: target, key: "CFBundleIdentifier")
         return bundleId.contains(".qa.")
     }

@@ -4,6 +4,9 @@ import NativeCompareCore
 enum UpdateHelperCLI {
     static func run(planURL: URL) -> Int32 {
         do {
+            let info = try FileManager.default.attributesOfItem(atPath: planURL.path)
+            guard info[.type] as? FileAttributeType == .typeRegular,
+                  (info[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else { return 1 }
             let plan = try JSONDecoder().decode(UpdateInstallPlan.self, from: Data(contentsOf: planURL))
             let identity = try AppIdentity.load()
             if let planAppId = plan.appId, planAppId != identity.appId {
@@ -14,7 +17,7 @@ enum UpdateHelperCLI {
             var payload: [String: Any] = result
             payload["at"] = Date().timeIntervalSince1970
             try JSONSerialization.data(withJSONObject: payload).write(to: URL(fileURLWithPath: out))
-            return 0
+            return result["phase"] == "installed" ? 0 : 2
         } catch {
             fputs("\(error.localizedDescription)\n", stderr)
             return 1

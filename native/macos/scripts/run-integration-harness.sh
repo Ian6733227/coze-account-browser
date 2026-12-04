@@ -9,7 +9,7 @@ mkdir -p "$QA_ROOT"
 APP="$ROOT/dist/$RUN_ID/智进化 AI 聚合工作台 · 原生对照版.app"
 EXE="$APP/Contents/MacOS/ZhijinhuaNativeCompare"
 test -x "$EXE"
-echo "{\"runId\":\"$RUN_ID\",\"dataRoot\":\"$QA_ROOT\",\"app\":\"$APP\"}" > "$QA_ROOT/ownership-manifest.json"
+test -f "$QA_ROOT/ownership-manifest.json"
 set +e
 "$EXE" --data-root "$QA_ROOT" --synthetic --self-test --qa-manifest "$MANIFEST" &
 APP_PID=$!

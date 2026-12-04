@@ -137,7 +137,7 @@ internal sealed class AccountWebSession
 
     private async Task<TabEntry> CreateTabAsync(bool primary, string? tabId) {
         if (_tabs.Count >= 32) throw new InvalidOperationException("该账号页面过多，请先关闭不用的页面。");
-        var view = new WebView2 { Dock = DockStyle.Fill, Visible = false };
+        var view = new ShortcutWebView2 { Dock = DockStyle.Fill, Visible = false };
         if (_host == null) throw new InvalidOperationException("网页容器未连接");
         _host.Controls.Add(view);
         view.CreateControl();
@@ -154,13 +154,13 @@ internal sealed class AccountWebSession
 
     private void Wire(WebView2 view, TabEntry entry)
     {
-        view.AcceleratorKeyPressed += (_, e) => {
-            if (e.KeyEventKind is not (CoreWebView2KeyEventKind.KeyDown or CoreWebView2KeyEventKind.SystemKeyDown)) return;
-            var keys = (Keys)e.VirtualKey | Control.ModifierKeys;
-            if (RecognizesShortcut?.Invoke(keys) != true) return;
-            e.Handled = true;
-            view.BeginInvoke(new Action(() => OnShortcut?.Invoke(keys)));
-        };
+        if (view is ShortcutWebView2 shortcuts) {
+            shortcuts.DispatchShortcut = keys => {
+                if (RecognizesShortcut?.Invoke(keys) != true) return false;
+                view.BeginInvoke(new Action(() => OnShortcut?.Invoke(keys)));
+                return true;
+            };
+        }
         if (_synthetic) {
             view.CoreWebView2!.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             view.CoreWebView2.WebResourceRequested += (_, e) => {
@@ -390,4 +390,11 @@ internal sealed class AccountQaMetrics
     public int TimerTicks { get; set; }
     public int BackgroundEvents { get; set; }
     public long LastNavigationAt { get; set; }
+}
+
+internal sealed class ShortcutWebView2 : WebView2
+{
+    public Func<Keys, bool>? DispatchShortcut { get; set; }
+    protected override bool ProcessCmdKey(ref Message message, Keys keyData) =>
+        DispatchShortcut?.Invoke(keyData) == true || base.ProcessCmdKey(ref message, keyData);
 }

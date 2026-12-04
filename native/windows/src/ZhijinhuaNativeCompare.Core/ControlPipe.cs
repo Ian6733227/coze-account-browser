@@ -27,9 +27,13 @@ public sealed class ControlPipeServer : IDisposable
     public void Start()
     {
         Directory.CreateDirectory(_paths.ControlDirectory);
+        PrivatePath.SecureDirectory(_paths.ControlDirectory);
         var marker = new Dictionary<string, object>
         {
             ["digest"] = _paths.RootDigest,
+            ["appId"] = _paths.Identity.AppId,
+            ["ownerSid"] = PrivatePath.CurrentSid,
+            ["startTicks"] = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks,
             ["pid"] = Environment.ProcessId,
             ["at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             ["token"] = _token,
@@ -57,7 +61,9 @@ public sealed class ControlPipeServer : IDisposable
             {
                 await server.WaitForConnectionAsync(token).ConfigureAwait(false);
                 using var reader = new StreamReader(server, Encoding.UTF8, leaveOpen: true);
-                var line = await reader.ReadLineAsync(token).ConfigureAwait(false);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(10));
+                var line = await ReadBoundedLineAsync(reader, deadline.Token).ConfigureAwait(false);
                 if (line == null || Encoding.UTF8.GetByteCount(line) > MaxLineBytes) continue;
                 var request = ControlValue.Parse(line);
                 var reply = await HandleAsync(request).ConfigureAwait(false);
@@ -97,6 +103,15 @@ public sealed class ControlPipeServer : IDisposable
         }
     }
 
+    private static async Task<string> ReadBoundedLineAsync(StreamReader reader, CancellationToken token) {
+        var text = new StringBuilder(); var one = new char[1];
+        while (text.Length <= MaxLineBytes) {
+            var count = await reader.ReadAsync(one.AsMemory(), token).ConfigureAwait(false);
+            if (count == 0 || one[0] == '\n') return text.ToString();
+            text.Append(one[0]);
+        }
+        throw new IOException("请求过大");
+    }
     public void Dispose() => _cts?.Cancel();
 }
 

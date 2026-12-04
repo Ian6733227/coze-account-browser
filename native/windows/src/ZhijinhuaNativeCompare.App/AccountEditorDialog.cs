@@ -47,7 +47,7 @@ internal sealed class AccountEditorDialog : Form
             _useProfile.Checked = existing.UseProfileName;
             _avatarMode.SelectedIndex = existing.AvatarMode switch { "custom" => 1, "default" => 2, _ => 0 };
             var plat = existing.Platform ?? "coze";
-            var idx = UiCatalog.OrderedPlatforms(config).FindIndex(p => p.Id == plat);
+            var idx = UiCatalog.OrderedPlatforms(config).ToList().FindIndex(p => p.Id == plat);
             if (idx >= 0) _platform.SelectedIndex = idx;
             LoadPreview(existing);
         }

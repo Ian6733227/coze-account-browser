@@ -6,17 +6,14 @@ enum UpdateHelperCLI {
         do {
             let plan = try JSONDecoder().decode(UpdateInstallPlan.self, from: Data(contentsOf: planURL))
             let identity = try AppIdentity.load()
-            try UpdateNativeInstaller.waitForShutdown(plan: plan)
-            let result = try UpdateNativeInstaller.install(plan: plan, bundleId: identity.bundleId)
-            let out = plan.result ?? planURL.deletingLastPathComponent().appendingPathComponent("result.json").path
-            let payload = try JSONSerialization.data(withJSONObject: result.merging(["at": String(Date().timeIntervalSince1970)]) { a, _ in a })
-            try payload.write(to: URL(fileURLWithPath: out))
-            if let args = plan.relaunchArgs, args.contains("--data-root") {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                proc.arguments = ["-a", plan.target, "--args"] + args
-                try proc.run()
+            if let planAppId = plan.appId, planAppId != identity.appId {
+                throw UpdateError.manifestRejected("plan appId 不匹配")
             }
+            let result = try UpdateNativeInstaller.execute(plan: plan, identity: identity)
+            let out = plan.result ?? planURL.deletingLastPathComponent().appendingPathComponent("result.json").path
+            var payload: [String: Any] = result
+            payload["at"] = Date().timeIntervalSince1970
+            try JSONSerialization.data(withJSONObject: payload).write(to: URL(fileURLWithPath: out))
             return 0
         } catch {
             fputs("\(error.localizedDescription)\n", stderr)

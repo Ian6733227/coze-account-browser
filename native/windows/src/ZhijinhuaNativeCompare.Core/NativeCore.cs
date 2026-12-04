@@ -1,5 +1,7 @@
 // Shared native compare core — mirrors macOS NativeCompareCore behavior.
 using System.Collections.Concurrent;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -98,14 +100,7 @@ public sealed class DataPaths
         }
     }
 
-    public string ControlDirectory
-    {
-        get
-        {
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(local, Identity.DataDirName, "control", RootDigest);
-        }
-    }
+    public string ControlDirectory => Path.Combine(Root, ".control");
 
     public string PipeName => $@"\\.\pipe\zhijinhua-native-compare-{UserMarker()}-{RootDigest}";
     public string ControlMarker => Path.Combine(ControlDirectory, "endpoint.json");
@@ -119,6 +114,7 @@ public sealed class DataPaths
     public void EnsureRoot()
     {
         Directory.CreateDirectory(Root);
+        PrivatePath.SecureDirectory(Root);
         if (!File.Exists(MarkerFile))
         {
             var marker = JsonSerializer.Serialize(new { appId = Identity.AppId, owner = Environment.UserName, createdAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
@@ -127,20 +123,55 @@ public sealed class DataPaths
     }
 }
 
+public static class PrivatePath
+{
+    public static string CurrentSid => WindowsIdentity.GetCurrent().User!.Value;
+    public static void SecureDirectory(string path) {
+        var sid = WindowsIdentity.GetCurrent().User!;
+        var acl = new DirectorySecurity();
+        acl.SetAccessRuleProtection(true, false); acl.SetOwner(sid);
+        acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(path).SetAccessControl(acl);
+    }
+    public static void RequireOwned(string path) {
+        var attributes = File.GetAttributes(path);
+        if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("路径不能是重解析点");
+        var owner = Directory.Exists(path) ? new DirectoryInfo(path).GetAccessControl().GetOwner(typeof(SecurityIdentifier)) : new FileInfo(path).GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+        if (owner.Value != CurrentSid) throw new IOException("目录或文件不属于当前用户");
+    }
+}
+
 public static class CandidateRootGuard
 {
     public static void Validate(string root, AppIdentity identity)
     {
-        var electron = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), identity.ElectronDataDirName);
-        var full = Path.GetFullPath(root);
-        var electronFull = Path.GetFullPath(electron);
-        if (full.Equals(electronFull, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("不能使用 Electron 默认资料目录。");
-        if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
-        {
-            var target = Path.GetFullPath(Path.Combine(root));
-            if (target.Equals(electronFull, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("资料目录不能指向 Electron 目录。");
+        var full = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+        var old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), identity.ElectronDataDirName);
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd(Path.DirectorySeparatorChar);
+        var system = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (full.Length < 4 || full.Equals(home, StringComparison.OrdinalIgnoreCase) || full.Equals(system, StringComparison.OrdinalIgnoreCase) ||
+            full.Equals(old, StringComparison.OrdinalIgnoreCase) || full.StartsWith(old + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+            full.Split(Path.DirectorySeparatorChar).Any(p => p.Equals(identity.ElectronDataDirName, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("不能使用旧版资料或系统父目录");
+        for (var current = new DirectoryInfo(full); current != null; current = current.Parent) {
+            if (current.Exists && (current.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("资料路径不能经过重解析点");
+        }
+        if (!Directory.Exists(full)) return;
+        PrivatePath.RequireOwned(full);
+        var marker = Path.Combine(full, identity.CandidateRootMarker);
+        if (File.Exists(marker)) {
+            PrivatePath.RequireOwned(marker);
+            using var doc = JsonDocument.Parse(File.ReadAllText(marker));
+            if (doc.RootElement.GetProperty("appId").GetString() != identity.AppId || doc.RootElement.GetProperty("owner").GetString() != Environment.UserName)
+                throw new IOException("资料目录应用身份不匹配");
+        } else if (Directory.EnumerateFileSystemEntries(full).Any()) {
+            var qaMarker = Path.Combine(full, "self-test.marker");
+            var qaOwner = Path.Combine(full, "ownership-manifest.json");
+            if (!File.Exists(qaMarker) || !File.Exists(qaOwner)) throw new IOException("非空目录没有归属标记");
+            PrivatePath.RequireOwned(qaMarker); PrivatePath.RequireOwned(qaOwner);
+            using var doc = JsonDocument.Parse(File.ReadAllText(qaOwner));
+            if (!doc.RootElement.TryGetProperty("synthetic", out var synthetic) || synthetic.ValueKind != JsonValueKind.True)
+                throw new IOException("合成测试目录标记不正确");
         }
     }
 }

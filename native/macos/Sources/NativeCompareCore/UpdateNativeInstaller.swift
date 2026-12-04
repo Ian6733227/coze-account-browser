@@ -1,7 +1,8 @@
 import Foundation
 import CryptoKit
+import Darwin
 
-public struct UpdateInstallPlan: Codable {
+public struct UpdateInstallPlan: Codable, Sendable {
     public let target: String
     public let incoming: String
     public let backup: String
@@ -14,103 +15,266 @@ public struct UpdateInstallPlan: Codable {
     public let nonce: String
     public let result: String?
     public let relaunchArgs: [String]?
+    public let helperPath: String?
+    public let readyMarker: String?
+    public let lockPath: String?
+    public let appId: String?
+    public let bundleId: String?
+    public let candidateDataRoot: String?
+    public let shutdownStartedAt: TimeInterval?
+    public let shutdownPid: Int32?
+    public let quarantineRoot: String?
+
+    public init(
+        target: String, incoming: String, backup: String, oldVersion: String, version: String,
+        expected: String, pid: Int32, started: String, shutdown: String, nonce: String,
+        result: String? = nil, relaunchArgs: [String]? = nil,
+        helperPath: String? = nil, readyMarker: String? = nil, lockPath: String? = nil,
+        appId: String? = nil, bundleId: String? = nil, candidateDataRoot: String? = nil,
+        shutdownStartedAt: TimeInterval? = nil, shutdownPid: Int32? = nil, quarantineRoot: String? = nil
+    ) {
+        self.target = target
+        self.incoming = incoming
+        self.backup = backup
+        self.oldVersion = oldVersion
+        self.version = version
+        self.expected = expected
+        self.pid = pid
+        self.started = started
+        self.shutdown = shutdown
+        self.nonce = nonce
+        self.result = result
+        self.relaunchArgs = relaunchArgs
+        self.helperPath = helperPath
+        self.readyMarker = readyMarker
+        self.lockPath = lockPath
+        self.appId = appId
+        self.bundleId = bundleId
+        self.candidateDataRoot = candidateDataRoot
+        self.shutdownStartedAt = shutdownStartedAt
+        self.shutdownPid = shutdownPid
+        self.quarantineRoot = quarantineRoot
+    }
+}
+
+public struct CodesignReport: Sendable {
+    public let adHoc: Bool
+    public let authority: String?
 }
 
 public enum UpdateNativeInstaller {
     public static func fingerprint(app: URL) throws -> String {
-        let attrs = try FileManager.default.attributesOfItem(atPath: app.path)
-        guard let type = attrs[.type] as? FileAttributeType, type == .typeDirectory else {
-            throw NSError(domain: "NativeCompare", code: 40, userInfo: [NSLocalizedDescriptionKey: "应用路径无效"])
+        var statBuf = stat()
+        guard stat(app.path, &statBuf) == 0 else {
+            throw UpdateError.invalidFormat("stat 失败")
         }
+        let dev = statBuf.st_dev
+        let inode = statBuf.st_ino
         let version = try plistValue(app: app, key: "CFBundleShortVersionString")
-        let sig = app.appendingPathComponent("Contents/_CodeSignature/CodeResources")
-        let hash = SHA256.hash(data: try Data(contentsOf: sig))
-        let digest = hash.map { String(format: "%02x", $0) }.joined()
-        let dev = (attrs[.systemFileNumber] as? NSNumber)?.intValue ?? 0
-        return try JSONSerialization.data(withJSONObject: [dev, app.path, version, digest]).base64EncodedString()
+        let bundleId = try plistValue(app: app, key: "CFBundleIdentifier")
+        let exec = try mainExecutable(in: app)
+        let execHash = SHA256.hash(data: try Data(contentsOf: exec)).map { String(format: "%02x", $0) }.joined()
+        let resources = app.appendingPathComponent("Contents/Resources/update-public-key.pem")
+        let keyHash: String
+        if FileManager.default.fileExists(atPath: resources.path) {
+            keyHash = SHA256.hash(data: try Data(contentsOf: resources)).map { String(format: "%02x", $0) }.joined()
+        } else {
+            keyHash = ""
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: app.path)
+        let size = attrs[.size] as? Int64 ?? 0
+        let payload: [String: Any] = [
+            "dev": dev, "ino": inode, "bundleId": bundleId, "version": version,
+            "execSha256": execHash, "keySha256": keyHash, "size": size, "path": app.path
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        return data.base64EncodedString()
+    }
+
+    public static func mainExecutable(in app: URL) throws -> URL {
+        let name = try plistValue(app: app, key: "CFBundleExecutable")
+        return app.appendingPathComponent("Contents/MacOS/\(name)")
     }
 
     public static func verifyBundle(app: URL, expectedVersion: String, expectedBundleId: String) throws {
         let bundleId = try plistValue(app: app, key: "CFBundleIdentifier")
         let version = try plistValue(app: app, key: "CFBundleShortVersionString")
         guard bundleId == expectedBundleId, version == expectedVersion else {
-            throw NSError(domain: "NativeCompare", code: 41, userInfo: [NSLocalizedDescriptionKey: "安装包身份不匹配"])
+            throw UpdateError.manifestRejected("安装包身份不匹配")
         }
+        let exec = try mainExecutable(in: app)
+        guard FileManager.default.fileExists(atPath: exec.path) else {
+            throw UpdateError.manifestRejected("缺少可执行文件")
+        }
+        _ = try codesignReport(app: app)
+    }
+
+    public static func verifyMachOArm64(app: URL) throws {
+        let exec = try mainExecutable(in: app)
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        proc.arguments = ["--verify", "--deep", "--strict", app.path]
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/file")
+        proc.arguments = [exec.path]
         let pipe = Pipe()
         proc.standardOutput = pipe
-        proc.standardError = pipe
         try proc.run()
         proc.waitUntilExit()
-        guard proc.terminationStatus == 0 else {
-            throw NSError(domain: "NativeCompare", code: 42, userInfo: [NSLocalizedDescriptionKey: "codesign 验证失败"])
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard out.contains("arm64") else {
+            throw UpdateError.manifestRejected("非 arm64 二进制")
         }
     }
 
+    public static func codesignReport(app: URL) throws -> CodesignReport {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        proc.arguments = ["--verify", "--deep", "--strict", app.path]
+        let verifyPipe = Pipe()
+        proc.standardOutput = verifyPipe
+        proc.standardError = verifyPipe
+        try proc.run()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else {
+            throw UpdateError.manifestRejected("codesign 验证失败")
+        }
+        let dv = Process()
+        dv.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        dv.arguments = ["-dv", app.path]
+        let dvPipe = Pipe()
+        dv.standardError = dvPipe
+        try dv.run()
+        dv.waitUntilExit()
+        let detail = String(data: dvPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let adHoc = detail.contains("Signature=adhoc") || detail.contains("adhoc")
+        let authority = detail.split(separator: "\n").first { $0.contains("Authority=") }.map(String.init)
+        return CodesignReport(adHoc: adHoc, authority: authority)
+    }
+
+    public static func execute(plan: UpdateInstallPlan, identity: AppIdentity) throws -> [String: String] {
+        let quarantine = URL(fileURLWithPath: plan.quarantineRoot ?? URL(fileURLWithPath: plan.backup).deletingLastPathComponent().path, isDirectory: true)
+        try UpdateInstallPlanValidator.validate(
+            target: URL(fileURLWithPath: plan.target),
+            incoming: URL(fileURLWithPath: plan.incoming),
+            backup: URL(fileURLWithPath: plan.backup),
+            identity: identity,
+            quarantineRoot: quarantine
+        )
+        if let helper = plan.helperPath {
+            guard FileManager.default.fileExists(atPath: helper) else {
+                throw UpdateError.invalidFormat("helper 不存在")
+            }
+        }
+        try waitForShutdown(plan: plan)
+        let lockPath = plan.lockPath ?? URL(fileURLWithPath: plan.target).deletingLastPathComponent().appendingPathComponent(".update.lock").path
+        let lockFD = try acquireExclusiveLock(path: lockPath)
+        defer {
+            close(lockFD)
+            try? FileManager.default.removeItem(atPath: lockPath)
+        }
+        guard try fingerprint(app: URL(fileURLWithPath: plan.target)) == plan.expected else {
+            throw UpdateError.manifestRejected("CAS 指纹不匹配")
+        }
+        let bundleId = plan.bundleId ?? identity.bundleId
+        return try installLocked(plan: plan, bundleId: bundleId)
+    }
+
     public static func install(plan: UpdateInstallPlan, bundleId: String) throws -> [String: String] {
+        let identity = try AppIdentity.load()
+        guard plan.bundleId == nil || plan.bundleId == identity.bundleId else {
+            throw UpdateError.manifestRejected("plan bundleId 不匹配")
+        }
+        return try execute(plan: plan, identity: identity)
+    }
+
+    private static func installLocked(plan: UpdateInstallPlan, bundleId: String) throws -> [String: String] {
         let target = URL(fileURLWithPath: plan.target)
         let incoming = URL(fileURLWithPath: plan.incoming)
         let backup = URL(fileURLWithPath: plan.backup)
-        let parent = target.deletingLastPathComponent()
-        guard ["/Applications", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
-            .contains(parent.path) else {
-            throw NSError(domain: "NativeCompare", code: 43, userInfo: [NSLocalizedDescriptionKey: "目标必须在 Applications 目录"])
-        }
-        guard try fingerprint(app: target) == plan.expected else {
-            throw NSError(domain: "NativeCompare", code: 44, userInfo: [NSLocalizedDescriptionKey: "应用指纹已变化"])
-        }
+        let quarantine = URL(fileURLWithPath: plan.quarantineRoot ?? backup.deletingLastPathComponent().path, isDirectory: true)
+        try FileManager.default.createDirectory(at: quarantine, withIntermediateDirectories: false)
         try verifyBundle(app: target, expectedVersion: plan.oldVersion, expectedBundleId: bundleId)
         try verifyBundle(app: incoming, expectedVersion: plan.version, expectedBundleId: bundleId)
-        let lock = parent.appendingPathComponent(".\(target.lastPathComponent).update.lock")
-        try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: lock) }
+        guard !FileManager.default.fileExists(atPath: backup.path) else {
+            throw UpdateError.manifestRejected("backup 已存在")
+        }
         var moved = false
         do {
-            if FileManager.default.fileExists(atPath: backup.path) {
-                throw NSError(domain: "NativeCompare", code: 45, userInfo: [NSLocalizedDescriptionKey: "回退位置已存在"])
-            }
             try FileManager.default.moveItem(at: target, to: backup)
             moved = true
             try FileManager.default.moveItem(at: incoming, to: target)
             try verifyBundle(app: target, expectedVersion: plan.version, expectedBundleId: bundleId)
+            if let ready = plan.readyMarker {
+                let readyURL = URL(fileURLWithPath: ready)
+                let payload: [String: Any] = [
+                    "nonce": plan.nonce, "version": plan.version, "bundleId": bundleId,
+                    "dataRoot": plan.candidateDataRoot ?? "", "at": Date().timeIntervalSince1970
+                ]
+                try AtomicFileWriter.write(try JSONSerialization.data(withJSONObject: payload), to: readyURL)
+            }
+            try relaunchIfNeeded(plan: plan, target: target)
             return ["phase": "installed", "version": plan.version, "backup": plan.backup]
         } catch {
-            if moved {
-                if FileManager.default.fileExists(atPath: target.path) {
-                    try? FileManager.default.moveItem(at: target, to: parent.appendingPathComponent("failed-update.app"))
-                }
-                if !FileManager.default.fileExists(atPath: target.path) {
-                    try? FileManager.default.moveItem(at: backup, to: target)
-                }
-            }
+            try rollback(plan: plan, moved: moved, quarantine: quarantine)
             throw error
+        }
+    }
+
+    private static func relaunchIfNeeded(plan: UpdateInstallPlan, target: URL) throws {
+        guard let args = plan.relaunchArgs else { return }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        proc.arguments = ["-n", target.path, "--args"] + args
+        try proc.run()
+    }
+
+    private static func rollback(plan: UpdateInstallPlan, moved: Bool, quarantine: URL) throws {
+        let target = URL(fileURLWithPath: plan.target)
+        let backup = URL(fileURLWithPath: plan.backup)
+        let failed = quarantine.appendingPathComponent("failed-\(UUID().uuidString).app")
+        if FileManager.default.fileExists(atPath: target.path) {
+            try FileManager.default.moveItem(at: target, to: failed)
+        }
+        if moved, FileManager.default.fileExists(atPath: backup.path) {
+            try FileManager.default.moveItem(at: backup, to: target)
+        }
+        if let ready = plan.readyMarker, FileManager.default.fileExists(atPath: ready) {
+            try FileManager.default.removeItem(atPath: ready)
         }
     }
 
     public static func waitForShutdown(plan: UpdateInstallPlan) throws {
         let deadline = Date().addingTimeInterval(90)
-        var exited = false
         while Date() < deadline {
-            if kill(plan.pid, 0) != 0 { exited = true; break }
+            if processGone(plan.pid) { break }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        guard exited else {
-            throw NSError(domain: "NativeCompare", code: 46, userInfo: [NSLocalizedDescriptionKey: "等待退出超时"])
+        guard processGone(plan.pid) else {
+            throw UpdateError.shutdownMismatch("等待退出超时")
         }
-        let text = try String(contentsOf: URL(fileURLWithPath: plan.shutdown), encoding: .utf8)
-        guard text.trimmingCharacters(in: .whitespacesAndNewlines) == plan.nonce else {
-            throw NSError(domain: "NativeCompare", code: 47, userInfo: [NSLocalizedDescriptionKey: "退出收据未确认"])
-        }
+        let receipt = try ShutdownReceiptReader.read(url: URL(fileURLWithPath: plan.shutdown))
+        try ShutdownReceiptReader.validate(receipt: receipt, plan: plan)
     }
 
-    private static func plistValue(app: URL, key: String) throws -> String {
+    private static func processGone(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return true }
+        let r = kill(pid, 0)
+        if r == 0 { return false }
+        return errno == ESRCH
+    }
+
+    private static func acquireExclusiveLock(path: String) throws -> Int32 {
+        let fd = open(path, O_CREAT | O_EXCL | O_WRONLY, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            throw UpdateError.manifestRejected("无法获取独占锁")
+        }
+        return fd
+    }
+
+    static func plistValue(app: URL, key: String) throws -> String {
         let plist = app.appendingPathComponent("Contents/Info.plist")
         let data = try Data(contentsOf: plist)
         let plistObj = try PropertyListSerialization.propertyList(from: data, format: nil)
         guard let dict = plistObj as? [String: Any], let value = dict[key] as? String else {
-            throw NSError(domain: "NativeCompare", code: 48)
+            throw UpdateError.invalidFormat("Info.plist 缺少 \(key)")
         }
         return value
     }

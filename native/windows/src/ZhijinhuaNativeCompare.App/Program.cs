@@ -40,6 +40,7 @@ internal static class Program
                 return;
             }
             var paths = new DataPaths(root, config.Identity);
+            paths.EnsureRoot();
             if (!SingleInstance.TryAcquire(paths.LockFile))
             {
                 MessageBox.Show("已有原生对照版实例正在运行（同一资料目录）。", config.Identity.DisplayName);
@@ -61,7 +62,8 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, config.Identity.DisplayName);
+            Environment.ExitCode = 1;
+            if (!launch.SelfTest) MessageBox.Show(ex.Message, config.Identity.DisplayName);
         }
     }
 }

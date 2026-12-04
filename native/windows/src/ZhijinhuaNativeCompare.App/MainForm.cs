@@ -284,6 +284,13 @@ internal sealed class MainForm : Form
             using var img = Image.FromFile(custom);
             return AvatarImageHelper.CropScaleSquare(img, 32);
         }
+        if (account.AvatarMode == "sync" && account.Profile.Avatar.StartsWith("data:image/png;base64,", StringComparison.Ordinal)) {
+            try {
+                using var bytes = new MemoryStream(Convert.FromBase64String(account.Profile.Avatar[22..]));
+                using var image = Image.FromStream(bytes);
+                return AvatarImageHelper.CropScaleSquare(image, 32);
+            } catch { }
+        }
         return AvatarImageHelper.PlatformGlyph(account.Platform ?? "coze", 32);
     }
 
@@ -638,20 +645,27 @@ internal sealed class MainForm : Form
         _store.SetPaused(id, true);
     }
 
+    private readonly HashSet<Guid> _profileSyncInFlight = new();
     private async Task SyncProfileOnceAsync(Guid id)
     {
-        if (_fixture == null) return;
-        var account = _store.Get(id);
-        var platform = account.Platform ?? "coze";
-        if (!_sessions.TryGetValue(account.Id, out var session)) return;
-        await session.EnsurePrimaryAsync(_fixture.ProfileUrl(platform));
-        var view = session.ActiveView;
-        if (view?.CoreWebView2 == null) return;
-        var name = await view.CoreWebView2.ExecuteScriptAsync(
-            "(function(){var el=document.querySelector('#profile-name');return el?el.textContent:'';})()");
-        var clean = name.Trim('"');
-        if (!string.IsNullOrWhiteSpace(clean)) _store.Profile(id, clean, "");
-        ReloadSidebar();
+        if (!_profileSyncInFlight.Add(id)) return;
+        try
+        {
+            var account = _store.Get(id);
+            var platform = account.Platform ?? "coze";
+            if (!_sessions.TryGetValue(id, out var session) || !_config.ProfileScripts.TryGetValue(platform, out var script)) return;
+            // Fixed per-platform readers only; this is not an arbitrary JavaScript IPC API.
+            var result = await session.ReadProfileAsync(script);
+            if (result == null) return;
+            var current = _store.Get(id);
+            var avatar = current.Profile.Avatar;
+            if (!_launch.Synthetic && current.AvatarMode != "custom")
+                avatar = await AvatarImageHelper.FetchApprovedAsync(result.Value.Avatar, platform) ?? avatar;
+            _store.Profile(id, result.Value.Name, avatar);
+            ReloadSidebar();
+        }
+        catch (Exception) { /* unavailable profile leaves the last known data unchanged */ }
+        finally { _profileSyncInFlight.Remove(id); }
     }
 
     private async Task ClearDataAsync(Guid id)

@@ -29,12 +29,32 @@ jobs:
           set -o pipefail
           swift test --jobs 2 2>&1 | tee ../ci-logs/swift-test.log
           swift build -c release --jobs 2 2>&1 | tee ../ci-logs/swift-build.log
+      - name: Packaged synthetic Mac smoke (not device acceptance)
+        env:
+          QA_ROOT: ${{ runner.temp }}/native-mac-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          python3 - <<'PYTEST'
+          import subprocess, os, pathlib
+          output = pathlib.Path('../ci-logs/mac-synthetic-smoke.log')
+          with output.open('w') as log:
+              process = subprocess.Popen(['bash', 'scripts/run-integration-harness.sh'], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+              try: code = process.wait(timeout=360)
+              except subprocess.TimeoutExpired:
+                  process.terminate()
+                  log.write('\nFAIL: synthetic runner timeout; not accepted\n'); code = 124
+              raise SystemExit(code)
+          PYTEST
       - name: Save build logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-mac-build-logs
-          path: native/ci-logs/**
+          path: |
+            native/ci-logs/**
+            native/macos/dist/**/Contents/Info.plist
+            ${{ runner.temp }}/native-mac-smoke-*/self-test-results.json
+            ${{ runner.temp }}/native-mac-smoke-*/ownership-manifest.json
   windows-build-unit:
     runs-on: windows-latest
     timeout-minutes: 20

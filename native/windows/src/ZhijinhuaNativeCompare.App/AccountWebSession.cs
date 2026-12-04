@@ -320,12 +320,38 @@ internal sealed class AccountWebSession
         return cookies.FirstOrDefault(c => c.Name == "fixture_account")?.Value;
     }
 
-    public async Task SyncProfileAsync(SharedConfig config, string profileUrl, string script)
+    public async Task<(string Name, string Avatar)?> ReadProfileAsync(string script)
     {
         var view = ActiveView;
-        if (view?.CoreWebView2 == null) return;
-        await view.CoreWebView2.ExecuteScriptAsync(script);
-        _ = profileUrl;
+        if (view?.CoreWebView2 == null || !IsPageReady) return null;
+        var nonce = Guid.NewGuid().ToString("N");
+        var completion = new TaskCompletionSource<(string Name, string Avatar)?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler<CoreWebView2WebMessageReceivedEventArgs>? handler = null;
+        handler = (_, e) =>
+        {
+            try
+            {
+                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var source) ||
+                    !Uri.TryCreate(view.Source?.ToString(), UriKind.Absolute, out var current) ||
+                    source.GetLeftPart(UriPartial.Authority) != current.GetLeftPart(UriPartial.Authority)) return;
+                using var json = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
+                var obj = json.RootElement;
+                if (!obj.TryGetProperty("nonce", out var token) || token.GetString() != nonce) return;
+                if (!obj.TryGetProperty("profile", out var profile) || profile.ValueKind != System.Text.Json.JsonValueKind.Object) { completion.TrySetResult(null); return; }
+                var name = profile.TryGetProperty("name", out var n) && n.ValueKind == System.Text.Json.JsonValueKind.String ? n.GetString()?.Trim() ?? "" : "";
+                var avatar = profile.TryGetProperty("avatarURL", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.String ? a.GetString() ?? "" : "";
+                completion.TrySetResult(name.Length is > 0 and <= 80 ? (name, avatar) : null);
+            } catch { completion.TrySetResult(null); }
+        };
+        view.CoreWebView2.WebMessageReceived += handler;
+        try
+        {
+            var key = System.Text.Json.JsonSerializer.Serialize(nonce);
+            await view.CoreWebView2.ExecuteScriptAsync("(async()=>{let profile=null;try{profile=await (" + script + ");}catch{}window.chrome.webview.postMessage({nonce:" + key + ",profile});})()");
+            return await completion.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (TimeoutException) { return null; }
+        finally { view.CoreWebView2.WebMessageReceived -= handler; }
     }
 }
 

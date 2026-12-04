@@ -11,11 +11,11 @@ internal static class UiCatalog
         config.Themes.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => (t.Key, t.Value.Label)).ToList();
 
     public static int IndexOfPlatform(IReadOnlyList<(string Id, string Label)> list, string view) =>
-        view == "all" ? 0 : Math.Max(0, list.FindIndex(p => p.Id == view) + 1);
+        view == "all" ? 0 : Math.Max(0, list.ToList().FindIndex(p => p.Id == view) + 1);
 
     public static int IndexOfTheme(IReadOnlyList<(string Id, string Label)> list, string themeId)
     {
-        var i = list.FindIndex(t => t.Id == themeId);
+        var i = list.ToList().FindIndex(t => t.Id == themeId);
         return i < 0 ? 0 : i;
     }
 }

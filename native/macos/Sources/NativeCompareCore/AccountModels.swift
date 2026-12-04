@@ -28,6 +28,14 @@ public struct AccountRecord: Codable, Equatable, Sendable, Identifiable {
         if useProfileName, !profile.name.isEmpty { return profile.name }
         return name
     }
+
+    public var displayAvatar: String {
+        switch avatarMode {
+        case "custom": return customAvatar
+        case "default": return ""
+        default: return profile.avatar
+        }
+    }
 }
 
 public struct TabResumeState: Codable, Equatable, Sendable {

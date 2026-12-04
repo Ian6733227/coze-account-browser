@@ -327,6 +327,20 @@ import NativeCompareCore
         guard let target = accounts.first(where: { $0.id != current }) else { return }
         let before = runtime.store.orderedAccounts().map(\.id)
         let number = runtime.store.accountNumber(for: target.id)
+        if let sample = AppResourceLocator.url(name: "coze", ext: "png", subdirectory: "platform-icons") {
+            let avatar = try AvatarCodec.pngDataURL(Data(contentsOf: sample))
+            try runtime.store.edit(id: target.id, name: "自定义测试账号", note: "测试备注", useProfileName: false,
+                                   avatarMode: "custom", customAvatar: avatar)
+            let custom = try runtime.store.get(target.id)
+            try runtime.store.edit(id: target.id, name: custom.name, note: custom.note, useProfileName: false,
+                                   avatarMode: "default", customAvatar: nil)
+            let saved = try AccountStore(paths: paths, config: runtime.config).get(target.id)
+            record("manual_name_and_avatar_modes", custom.displayName == "自定义测试账号" && custom.displayAvatar == avatar &&
+                   saved.note == "测试备注" && saved.avatarMode == "default" && saved.displayAvatar.isEmpty && saved.customAvatar == avatar,
+                   "processed a local image and restored the platform icon without losing manual details")
+        } else {
+            record("manual_name_and_avatar_modes", false, "missing packaged image")
+        }
         let direction = before.first == target.id ? "down" : "up"
         try runtime.store.moveSidebarAccount(id: target.id, direction: direction, showArchived: false, selected: current)
         let saved = try AccountStore(paths: paths, config: runtime.config)
@@ -382,6 +396,11 @@ import NativeCompareCore
         record("packaged_cli_invalid_exit2",
                invalid.0 == 2 && runtime.sidebarCollapsed == before,
                "rejected invalid sidebar argument without changing sidebar")
+        let collapse = try await executable(["sidebar", "collapse"])
+        let collapsed = runtime.sidebarCollapsed
+        let expand = try await executable(["sidebar", "expand"])
+        record("packaged_cli_compact_sidebar", collapse.0 == 0 && collapsed && expand.0 == 0 && !runtime.sidebarCollapsed,
+               "collapsed and expanded the real account sidebar")
     }
 
     private func exercisePersistence(_ accounts: [AccountRecord]) async throws {

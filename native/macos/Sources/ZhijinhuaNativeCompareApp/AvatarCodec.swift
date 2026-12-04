@@ -30,6 +30,7 @@ enum AvatarCodec {
 
 final class AvatarPickerButton: NSButton {
     var imageDataURL = ""
+    var onPick: (() -> Void)?
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         target = self; action = #selector(choose)
@@ -39,7 +40,11 @@ final class AvatarPickerButton: NSButton {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.png, .jpeg, .heic, .tiff, .gif]
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            do { imageDataURL = try AvatarCodec.pngDataURL(Data(contentsOf: url)); title = "已选择头像" }
+            do {
+                imageDataURL = try AvatarCodec.pngDataURL(Data(contentsOf: url))
+                title = "已选择头像"
+                onPick?()
+            }
             catch { NSAlert(error: error).runModal() }
         }
     }

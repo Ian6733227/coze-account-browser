@@ -510,8 +510,7 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         let number = runtime.store.accountNumber(for: account.id) ?? 0
         let cell = NSTableCellView()
         var image = AppResourceLocator.platformIcon(platform: account.platform ?? "coze")
-        let avatar = account.avatarMode == "custom" ? account.customAvatar : account.profile.avatar
-        if let data = AvatarCodec.decode(avatar), let picked = NSImage(data: data) { image = picked }
+        if let data = AvatarCodec.decode(account.displayAvatar), let picked = NSImage(data: data) { image = picked }
         let icon = NSImageView(image: image ?? NSImage())
         icon.frame = NSRect(x: 8, y: 12, width: 36, height: 36)
         icon.imageScaling = .scaleProportionallyUpOrDown
@@ -575,19 +574,30 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         let note = NSTextField(string: account.note)
         let useProfile = NSButton(checkboxWithTitle: "使用网页昵称", target: nil, action: nil)
         useProfile.state = account.useProfileName ? .on : .off
-        let custom = NSButton(checkboxWithTitle: "使用自定义头像", target: nil, action: nil)
-        custom.state = account.avatarMode == "custom" ? .on : .off
+        let modes = NSPopUpButton()
+        let avatarModes = [("sync", "自动同步头像"), ("default", "使用平台图标"), ("custom", "使用自定义头像")]
+        for (id, title) in avatarModes {
+            modes.addItem(withTitle: title)
+            modes.lastItem?.representedObject = id
+        }
+        modes.selectItem(at: avatarModes.firstIndex(where: { $0.0 == account.avatarMode }) ?? 0)
         let avatar = AvatarPickerButton(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
         avatar.title = "选择头像…"
         avatar.imageDataURL = account.customAvatar
-        let stack = NSStackView(views: [name, note, useProfile, custom, avatar])
+        avatar.onPick = { [weak modes] in modes?.selectItem(withTitle: "使用自定义头像") }
+        let stack = NSStackView(views: [name, note, useProfile, modes, avatar])
         stack.orientation = .vertical
         alert.accessoryView = stack
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
-            try runtime.store.edit(id: id, name: name.stringValue, note: note.stringValue, useProfileName: useProfile.state == .on, avatarMode: custom.state == .on ? "custom" : "sync", customAvatar: avatar.imageDataURL)
+            let selectedMode = modes.selectedItem?.representedObject as? String ?? "sync"
+            guard selectedMode != "custom" || AvatarPolicy.isValidDataURL(avatar.imageDataURL) else {
+                showError(NSError(domain: "NativeAvatar", code: 5, userInfo: [NSLocalizedDescriptionKey: "请先选择一张有效头像。"]))
+                return
+            }
+            try runtime.store.edit(id: id, name: name.stringValue, note: note.stringValue, useProfileName: useProfile.state == .on, avatarMode: selectedMode, customAvatar: avatar.imageDataURL)
             reloadChrome()
         } catch { showError(error) }
     }

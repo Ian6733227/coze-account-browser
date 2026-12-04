@@ -112,7 +112,7 @@ public final class AccountStore: @unchecked Sendable {
             updated.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             updated.note = String(note.prefix(300))
             updated.useProfileName = useProfileName
-            if let avatarMode, ["sync", "custom"].contains(avatarMode) {
+            if let avatarMode, ["sync", "custom", "default"].contains(avatarMode) {
                 updated.avatarMode = avatarMode
                 if avatarMode == "custom", let customAvatar, AvatarPolicy.isValidDataURL(customAvatar) {
                     updated.customAvatar = customAvatar

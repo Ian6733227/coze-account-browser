@@ -126,9 +126,15 @@ internal sealed class SelfTestRunner
         var invalid = await Run("sidebar", "invalid");
         var after = await Run("status");
         var afterState = after.Body.GetValueOrDefault("result") as Dictionary<string, object?>;
+        var collapse = await Run("sidebar", "collapse");
+        var expanded = await Run("sidebar", "expand");
+        var collapseState = collapse.Body.GetValueOrDefault("result") as Dictionary<string, object?>;
+        var expandedState = expanded.Body.GetValueOrDefault("result") as Dictionary<string, object?>;
         return new() {
             new("packaged_cli_chinese_switch", selection.Exit == 0 && state?.GetValueOrDefault("selected")?.ToString() == account["id"]?.ToString(), "real CLI executable"),
-            new("packaged_cli_invalid_exit2", invalid.Exit == 2 && after.Exit == 0 && Equals(state?.GetValueOrDefault("sidebarCollapsed"), afterState?.GetValueOrDefault("sidebarCollapsed")), "sidebar state preserved")
+            new("packaged_cli_invalid_exit2", invalid.Exit == 2 && after.Exit == 0 && Equals(state?.GetValueOrDefault("sidebarCollapsed"), afterState?.GetValueOrDefault("sidebarCollapsed")), "sidebar state preserved"),
+            new("packaged_cli_compact_sidebar", collapse.Exit == 0 && collapseState?.GetValueOrDefault("sidebarCollapsed") is true &&
+                expanded.Exit == 0 && expandedState?.GetValueOrDefault("sidebarCollapsed") is false, "collapsed and expanded the real account sidebar")
         };
     }
 

@@ -30,10 +30,12 @@ public static class NativeUpdatePipeline
         UpdateManifest manifest,
         string destPath,
         CancellationToken token,
-        UpdateQaDownloadOrigin? qaOrigin = null)
+        UpdateQaDownloadOrigin? qaOrigin = null,
+        string? preferredHost = null)
     {
-        var url = manifest.Urls.FirstOrDefault()
-            ?? throw new InvalidOperationException("缺少下载 URL");
+        var url = manifest.Urls.FirstOrDefault(candidate => preferredHost == null ||
+            Uri.TryCreate(candidate, UriKind.Absolute, out var address) && address.Host == preferredHost)
+            ?? throw new InvalidOperationException("所选来源没有可用的下载地址");
         if (qaOrigin == null)
         {
             if (!UpdateVerifier.IsApprovedProductionHttpsUrl(url))
@@ -49,10 +51,7 @@ public static class NativeUpdatePipeline
         await using var dest = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
 
         using var http = CreateProductionDownloadClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-        if ((int)response.StatusCode is >= 300 and < 400)
-            throw new InvalidOperationException("不允许重定向");
+        using var response = await GetPackageResponseAsync(http, new Uri(url), token);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength is long len && len != manifest.Size)
             throw new InvalidOperationException("Content-Length 不匹配");
@@ -75,6 +74,43 @@ public static class NativeUpdatePipeline
         if (!hash.Equals(manifest.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("SHA256 不匹配");
         return destPath;
+    }
+
+    private static async Task<HttpResponseMessage> GetPackageResponseAsync(HttpClient http, Uri original, CancellationToken token)
+    {
+        var next = original;
+        for (var redirects = 0; redirects <= 5; redirects++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, next);
+            var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            if ((int)response.StatusCode is < 300 or >= 400) return response;
+            var location = response.Headers.Location;
+            response.Dispose();
+            if (location == null || original.Host != "github.com") break;
+            next = new Uri(next, location);
+            if (next.Scheme != "https" || !next.IsDefaultPort || next.UserInfo.Length != 0 || next.Fragment.Length != 0 ||
+                next.Host is not ("release-assets.githubusercontent.com" or "objects.githubusercontent.com")) break;
+        }
+        throw new InvalidOperationException("更新包重定向无效");
+    }
+
+    public static async Task<string> DownloadForManualInstallAsync(
+        SignedUpdateEnvelope envelope, string source, DataPaths paths, AppIdentity identity, CancellationToken token)
+    {
+        if (!UpdateVerifier.FeedPublished()) throw new InvalidOperationException("原生更新尚未发布");
+        var manifest = UpdateVerifier.Verify(envelope, identity.AppId, "win32", "x64");
+        if (!UpdateVersionOrdering.IsNewer(manifest.Version, identity.Version))
+            throw new InvalidOperationException("更新版本不再高于当前版本");
+        var root = Path.Combine(paths.Root, ".native-update-work-" + Guid.NewGuid().ToString("N"));
+        var archive = Path.Combine(root, "native-update.zip");
+        await DownloadToStagedFileAsync(manifest, archive, token,
+            preferredHost: source == "github" ? "github.com" : "soft.jiunai.tech");
+        var application = ExtractAndValidateArchive(archive, root);
+        var package = JsonSerializer.Deserialize<AppIdentity>(
+            File.ReadAllText(Path.Combine(application, "app-identity.json")), UpdateJson.Identity);
+        if (package == null || package.AppId != identity.AppId || package.BundleId != identity.BundleId || package.Version != manifest.Version)
+            throw new InvalidOperationException("更新包身份不匹配");
+        return archive;
     }
 
     public static string ExtractAndValidateArchive(string zipPath, string ownedStageRoot)

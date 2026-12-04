@@ -10,6 +10,27 @@ public enum NativeUpdateService {
         trustAnchor: UpdateTrustAnchor = .production,
         qaDownload: UpdateQADownloadContract? = nil
     ) async throws -> URL {
+        try await stageArchive(envelope: envelope, paths: paths, identity: identity,
+                               trustAnchor: trustAnchor, qaDownload: qaDownload, keepArchive: false).app
+    }
+
+    public static func downloadForManualInstall(envelope: SignedUpdateEnvelope, source: UpdateCheckSource,
+                                                paths: DataPaths, identity: AppIdentity) async throws -> URL {
+        guard UpdateVerifier.checkFeedPublished(config: UpdateVerifier.loadUpdateConfig()) else {
+            throw UpdateError.manifestRejected("原生更新尚未发布")
+        }
+        let manifest = try UpdateVerifier.verify(envelope: envelope, expectedAppId: identity.appId)
+        guard UpdateVersionOrdering.isNewer(manifest.version, than: identity.version) else {
+            throw UpdateError.manifestRejected("更新版本不再高于当前版本")
+        }
+        return try await stageArchive(envelope: envelope, paths: paths, identity: identity,
+                                      trustAnchor: .production, qaDownload: nil, keepArchive: true,
+                                      preferredHost: source == .github ? "github.com" : "soft.jiunai.tech").archive
+    }
+
+    private static func stageArchive(envelope: SignedUpdateEnvelope, paths: DataPaths, identity: AppIdentity,
+                                     trustAnchor: UpdateTrustAnchor, qaDownload: UpdateQADownloadContract?,
+                                     keepArchive: Bool, preferredHost: String? = nil) async throws -> (app: URL, archive: URL) {
         let manifest = try UpdateVerifier.verify(
             envelope: envelope,
             expectedAppId: identity.appId,
@@ -17,8 +38,8 @@ public enum NativeUpdateService {
             arch: "arm64",
             trustAnchor: trustAnchor
         )
-        guard let downloadURL = manifest.urls.first else {
-            throw UpdateError.downloadRejected("无下载地址")
+        guard let downloadURL = manifest.urls.first(where: { preferredHost == nil || URL(string: $0)?.host == preferredHost }) else {
+            throw UpdateError.downloadRejected("所选来源没有可用的下载地址")
         }
         switch trustAnchor {
         case .production:
@@ -56,8 +77,8 @@ public enum NativeUpdateService {
         try UpdateNativeInstaller.verifyMachOArm64(app: app)
         let receipt = stage.appendingPathComponent("staged-manifest.json")
         try AtomicFileWriter.write(try JSONEncoder().encode(manifest), to: receipt)
-        try? FileManager.default.removeItem(at: work)
-        return app
+        if !keepArchive { try? FileManager.default.removeItem(at: work) }
+        return (app, archive)
     }
 
     public static func copyHelperExecutable(from appBundle: URL, to helperURL: URL) throws {

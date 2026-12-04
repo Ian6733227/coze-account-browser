@@ -121,6 +121,18 @@ public class UpdaterTests
     }
 
     [Fact]
+    public async Task Unpublished_channel_prevents_manual_download()
+    {
+        var identity = SharedConfig.Load().Identity;
+        var directory = Path.Combine(Path.GetTempPath(), "native-update-test-" + Guid.NewGuid().ToString("N"));
+        var paths = new DataPaths(directory, identity);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            NativeUpdatePipeline.DownloadForManualInstallAsync(new SignedUpdateEnvelope(), "server", paths, identity, CancellationToken.None));
+        Assert.Equal("原生更新尚未发布", error.Message);
+        Assert.False(Directory.Exists(directory));
+    }
+
+    [Fact]
     public void Manifest_check_available_current_and_guards()
     {
         var identity = SharedConfig.Load().Identity;
@@ -145,6 +157,7 @@ public class UpdaterTests
         var available = NativeUpdateClient.Check(identity, new UpdatePreferences { Source = "server" }, testTransport: transport, qaPublicKeyPem: pub);
         Assert.Equal("available", available.Phase);
         Assert.Equal("9.9.9", available.Version);
+        Assert.NotNull(available.Envelope);
         var github = new Uri("https://github.com/Ian6733227/coze-account-browser/releases/latest/download/update-native-windows-x64.json");
         var fallback = NativeUpdateClient.Check(identity, new UpdatePreferences(),
             testTransport: new FixtureTransport(new() { [github] = EnvelopeCodec.Serialize(UpdateSyntheticQa.SignManifest(newer, priv)) }),
@@ -157,6 +170,7 @@ public class UpdaterTests
         });
         var current = NativeUpdateClient.Check(identity, new UpdatePreferences { Source = "server" }, testTransport: transport, qaPublicKeyPem: pub);
         Assert.Equal("current", current.Phase);
+        Assert.Null(current.Envelope);
         var badOrigin = new UpdateManifest
         {
             Schema = 1, AppId = identity.AppId, Platform = "win32", Arch = "x64",

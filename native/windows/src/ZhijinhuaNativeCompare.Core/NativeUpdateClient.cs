@@ -20,10 +20,12 @@ public sealed class UpdateCheckOutcome
     public string? Version { get; init; }
     public string? ResolvedSource { get; init; }
     public string? Message { get; init; }
+    public SignedUpdateEnvelope? Envelope { get; init; }
 
     public static UpdateCheckOutcome ChannelUnpublished() => new() { Phase = "channelUnpublished" };
     public static UpdateCheckOutcome Current() => new() { Phase = "current" };
-    public static UpdateCheckOutcome Available(string version, string source) => new() { Phase = "available", Version = version, ResolvedSource = source };
+    public static UpdateCheckOutcome Available(string version, string source, SignedUpdateEnvelope envelope) =>
+        new() { Phase = "available", Version = version, ResolvedSource = source, Envelope = envelope };
     public static UpdateCheckOutcome Error(string message) => new() { Phase = "error", Message = message };
 }
 
@@ -101,7 +103,7 @@ public static class NativeUpdateClient
                     var manifest = UpdateVerifier.Verify(envelope, identity.AppId, platform, arch,
                         testTransport == null ? null : qaPublicKeyPem);
                     if (UpdateVersionOrdering.IsNewer(manifest.Version, identity.Version))
-                        return UpdateCheckOutcome.Available(manifest.Version, source);
+                        return UpdateCheckOutcome.Available(manifest.Version, source, envelope);
                     return UpdateCheckOutcome.Current();
                 }
                 catch (Exception ex)

@@ -409,7 +409,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         case .available(let version, let source):
             let channel = source == .github ? "GitHub" : (source == .server ? "官网" : "自动")
-            presentInfo(message: "发现版本 \(version)", detail: "来源为\(channel)。可按发布说明手动安装。")
+            guard userInitiated, let envelope = outcome.envelope else {
+                presentInfo(message: "发现版本 \(version)", detail: "打开软件更新可以下载安装包。")
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "发现版本 \(version)"
+            alert.informativeText = "从\(channel)下载安装包。下载完成后可手动安装。"
+            alert.addButton(withTitle: "下载更新包")
+            alert.addButton(withTitle: "稍后")
+            setBusy(true)
+            let response = alert.runModal()
+            setBusy(false)
+            if response == .alertFirstButtonReturn {
+                do {
+                    let archive = try await NativeUpdateService.downloadForManualInstall(
+                        envelope: envelope, source: source, paths: runtime.paths, identity: runtime.config.identity)
+                    NSWorkspace.shared.activateFileViewerSelecting([archive])
+                } catch { presentInfo(message: "下载安装包未完成", detail: error.localizedDescription) }
+            }
         case .error(let message):
             if userInitiated { presentInfo(message: "暂时无法检查更新", detail: message) }
         }

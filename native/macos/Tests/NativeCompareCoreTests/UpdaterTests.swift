@@ -110,6 +110,20 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(outcome.phase, .channelUnpublished)
     }
 
+    func testUnpublishedChannelPreventsManualDownload() async throws {
+        let identity = try AppIdentity.load()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("native-update-test-\(UUID().uuidString)")
+        let paths = try DataPaths(root: directory, identity: identity)
+        let envelope = SignedUpdateEnvelope(payload: "", signature: "")
+        do {
+            _ = try await NativeUpdateService.downloadForManualInstall(envelope: envelope, source: .server, paths: paths, identity: identity)
+            XCTFail("unpublished download enabled")
+        } catch let UpdateError.manifestRejected(message) {
+            XCTAssertEqual(message, "原生更新尚未发布")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
     func testManifestCheckAvailableAndCurrent() async throws {
         let identity = try AppIdentity.load()
         let (priv, pubDer) = try ephemeralKeypair()
@@ -137,6 +151,7 @@ final class UpdaterTests: XCTestCase {
         )
         if case .available(let version, _) = available.phase {
             XCTAssertEqual(version, "9.9.9")
+            XCTAssertNotNil(available.envelope)
         } else {
             XCTFail("expected available got \(available.phase)")
         }
@@ -155,6 +170,7 @@ final class UpdaterTests: XCTestCase {
             trustAnchor: .qaEphemeral(publicKeyDER: pubDer)
         )
         XCTAssertEqual(current.phase, .current)
+        XCTAssertNil(current.envelope)
     }
 
     func testInvalidSignatureOriginOversizedDowngrade() async throws {

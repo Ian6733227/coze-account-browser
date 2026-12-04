@@ -1153,12 +1153,12 @@ internal sealed class MainForm : Form
         try
         {
             var outcome = await Task.Run(() => NativeUpdateClient.Check(_config.Identity, prefs));
-            if (!IsDisposed && !_busy) ShowUpdateOutcome(outcome, userInitiated);
+            if (!IsDisposed && !_busy) await ShowUpdateOutcomeAsync(outcome, userInitiated);
         }
         finally { _updateCheckInFlight = false; }
     }
 
-    private void ShowUpdateOutcome(UpdateCheckOutcome outcome, bool userInitiated)
+    private async Task ShowUpdateOutcomeAsync(UpdateCheckOutcome outcome, bool userInitiated)
     {
         (string Title, string Text) info = outcome.Phase switch
         {
@@ -1168,6 +1168,28 @@ internal sealed class MainForm : Form
             _ => ("暂时无法检查更新", outcome.Message ?? "请稍后重试。")
         };
         if (!userInitiated && outcome.Phase != "available") return;
+        if (userInitiated && outcome.Envelope is { } envelope)
+        {
+            SetBusy(true);
+            DialogResult answer;
+            try
+            {
+                answer = MessageBox.Show(this, $"版本 {outcome.Version}。是否下载已签名的安装包？",
+                    info.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
+            }
+            finally { SetBusy(false); }
+            if (answer != DialogResult.Yes) return;
+            try
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+                var path = await NativeUpdatePipeline.DownloadForManualInstallAsync(
+                    envelope, outcome.ResolvedSource ?? "server", _paths, _config.Identity, deadline.Token);
+                if (!IsDisposed)
+                    MessageBox.Show(this, path, "安装包已校验，可手动安装", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception error) { if (!IsDisposed) MessageBox.Show(this, error.Message, "下载安装包未完成"); }
+            return;
+        }
         SetBusy(true);
         try { MessageBox.Show(this, info.Text, info.Title, MessageBoxButtons.OK, MessageBoxIcon.Information); }
         finally { SetBusy(false); }

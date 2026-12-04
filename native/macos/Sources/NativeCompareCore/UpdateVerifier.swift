@@ -16,7 +16,7 @@ public struct UpdateManifest: Codable, Sendable {
     }
 }
 
-public struct SignedUpdateEnvelope: Codable, Sendable {
+public struct SignedUpdateEnvelope: Codable, Equatable, Sendable {
     public let payload: String
     public let signature: String
     public init(payload: String, signature: String) { self.payload = payload; self.signature = signature }

@@ -30,7 +30,11 @@ public struct UpdateCheckOutcome: Equatable, Sendable {
     }
 
     public let phase: Phase
-    public init(phase: Phase) { self.phase = phase }
+    public let envelope: SignedUpdateEnvelope?
+    public init(phase: Phase, envelope: SignedUpdateEnvelope? = nil) {
+        self.phase = phase
+        self.envelope = envelope
+    }
 }
 
 /// In-process CI/test hook only — production GUI never supplies a custom transport.
@@ -120,7 +124,7 @@ public enum NativeUpdateClient {
                     try UpdateVerifier.validateManifest(manifest, expectedAppId: identity.appId,
                                                         platform: platform, arch: arch, trustAnchor: .production)
                     if UpdateVersionOrdering.isNewer(manifest.version, than: identity.version) {
-                        return UpdateCheckOutcome(phase: .available(version: manifest.version, resolvedSource: source))
+                        return UpdateCheckOutcome(phase: .available(version: manifest.version, resolvedSource: source), envelope: envelope)
                     }
                     return UpdateCheckOutcome(phase: .current)
                 } catch let error as UpdateError {

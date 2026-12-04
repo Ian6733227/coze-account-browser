@@ -6,7 +6,7 @@ $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $binary = '智进化AI聚合工作台-原生对照版.exe'
 if (!(Test-Path (Join-Path $PublishedApp $binary))) { throw 'Missing exact published candidate' }
 function Own([string]$path, [bool]$directory) {
-  $sec = if ($directory) { [System.Security.AccessControl.DirectorySecurity]::new() } else { [System.Security.AccessControl.FileSecurity]::new() }
+  $sec = Get-Acl -LiteralPath $path
   $sec.SetOwner($sid)
   Set-Acl -Path $path -AclObject $sec
 }
@@ -17,10 +17,16 @@ function Write-Owned([string]$path, [string]$body) {
 function Run([string]$exe, [string[]]$words) {
   $info = [Diagnostics.ProcessStartInfo]::new($exe)
   $info.UseShellExecute = $false
+  $info.RedirectStandardError = $true
+  $info.RedirectStandardOutput = $true
   foreach ($w in $words) { $info.ArgumentList.Add($w) }
   $p = [Diagnostics.Process]::Start($info)
+  $stderr = $p.StandardError.ReadToEndAsync()
+  $stdout = $p.StandardOutput.ReadToEndAsync()
   try {
     if (!$p.WaitForExit(120000)) { throw 'Owned updater process timed out' }
+    if ($stderr.Result) { Write-Host $stderr.Result }
+    if ($stdout.Result) { Write-Host $stdout.Result }
     return $p.ExitCode
   } finally { $p.Dispose() }
 }

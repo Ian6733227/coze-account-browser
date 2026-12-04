@@ -37,6 +37,7 @@ internal sealed class SelfTestRunner
             results.Add(new("help_resource", File.Exists(Path.Combine(AppContext.BaseDirectory, "Resources", "help", "index.html")), ""));
             results.Add(new("bench_qa_json", !_form.QaBenchStatusJson().Contains("\"qaOnly\":false"), _form.QaBenchStatusJson()));
             results.AddRange(await CheckPackagedCliAsync());
+            results.Add(new("five_platform_profile_readers", ready && await _form.VerifyProfileReadersAsync(), "nickname readers exercised against local fixtures"));
             if (_launch.SelfTestPhase == 1)
             {
                 await _form.SeedColdRestartAsync();
@@ -57,6 +58,7 @@ internal sealed class SelfTestRunner
                 results.Add(new("cold_restart_pages", ready, ""));
                 results.Add(new("cold_restart_isolation", isoOk, detail));
                 results.Add(new("cold_restart_saved_storage_cookie", await _form.VerifyColdRestartAsync(), "seeded before previous normal exit, never reset by page"));
+                results.Add(new("popup_preserves_opener_and_container", ready && await _form.VerifyPopupPreservesOpenerAsync(), "same-origin auth-style popup"));
             }
         }
         var code = results.Any(r => !r.Ok) ? 11 : 0;

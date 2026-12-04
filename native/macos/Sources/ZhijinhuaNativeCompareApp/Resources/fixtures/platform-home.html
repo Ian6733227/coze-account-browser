@@ -1,35 +1,45 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<title>Fixture Home</title>
-<script>
-(function() {
-  const params = new URLSearchParams(location.search);
-  const account = params.get('account') || 'unknown';
-  const platform = params.get('platform') || 'coze';
-  const key = `native-compare.${platform}.${account}`;
-  localStorage.setItem(key, account);
-  document.cookie = `fixture_account=${account}; path=/`;
-  window.__NATIVE_FIXTURE__ = { account, platform, visibility: document.visibilityState };
-  setInterval(() => { window.__timerTicks = (window.__timerTicks || 0) + 1; }, 1000);
-})();
-</script>
-</head>
-<body>
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Synthetic platform</title>
 <h1 id="platform-label"></h1>
-<p id="account-label"></p>
-<p id="visibility"></p>
 <script>
-const p = new URLSearchParams(location.search);
-document.getElementById('platform-label').textContent = '平台: ' + (p.get('platform') || '');
-document.getElementById('account-label').textContent = '账号: ' + (p.get('account') || '');
-document.addEventListener('visibilitychange', () => {
-  document.getElementById('visibility').textContent = 'visibility=' + document.visibilityState;
-  window.__NATIVE_FIXTURE__.visibility = document.visibilityState;
-});
-const src = new EventSource('/fixture/background-stream?account=' + encodeURIComponent(p.get('account')||''));
-src.onmessage = () => { window.__bgEvents = (window.__bgEvents || 0) + 1; };
-</script>
-</body>
-</html>
+const args = new URLSearchParams(location.search);
+const account = args.get('account') || 'unknown';
+const platform = args.get('platform') || 'coze';
+const key = 'native-compare.' + platform + '.' + account;
+localStorage.setItem(key, account);
+document.cookie = 'fixture_account=' + account + '; path=/';
+window.__NATIVE_FIXTURE__ = { account, platform };
+document.getElementById('platform-label').textContent = platform;
+const nickname = '合成昵称-' + platform;
+const image = document.createElement('img');
+image.src = '/fixture/avatar.png';
+image.alt = nickname;
+if (platform === 'doubao') {
+  image.dataset.testid = 'chat_header_avatar_button';
+  const label = document.createElement('span');
+  label.textContent = nickname;
+  document.body.append(image, label);
+} else if (platform === 'workbuddy') {
+  const button = document.createElement('button');
+  button.className = 'user-menu-trigger';
+  button.dataset.trackId = 'user_avatar_menu';
+  image.className = 'user-menu-trigger-avatar-img';
+  const label = document.createElement('span');
+  label.className = 'user-menu-trigger-name';
+  label.textContent = nickname;
+  button.append(image, label);
+  document.body.append(button);
+} else if (platform === 'aily') {
+  const button = document.createElement('button');
+  button.dataset.testid = 'sidebar_footer_user_menu_trigger';
+  button.append(image);
+  document.body.append(button);
+} else if (platform === 'qwenwork') {
+  sessionStorage.setItem('qwen-work.auth-identity.v1', JSON.stringify({
+    version: 1, userId: 'synthetic', displayName: nickname, avatarUrl: '/fixture/avatar.png', cachedAt: Date.now()
+  }));
+}
+setInterval(() => window.__timerTicks = (window.__timerTicks || 0) + 1, 1000);
+const stream = new EventSource('/fixture/background-stream?account=' + encodeURIComponent(account));
+stream.onmessage = () => window.__bgEvents = (window.__bgEvents || 0) + 1;
+</script></html>

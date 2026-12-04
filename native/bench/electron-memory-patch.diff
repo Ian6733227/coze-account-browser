@@ -1,6 +1,2 @@
---- a/scripts/memory-check.cjs
-+++ b/scripts/memory-check.cjs
-@@
-+// Apply this patch ONLY to an isolated copy under native/bench/electron-copy/
-+// Never modify workspace embedded/** (task boundary).
-+// Extends memory sampling to export getAppMetrics PID list for bench/run-bench ingest.
+# OBSOLETE — replaced by R7 lib/electron-runner.mjs in-memory hook + patches/browser-test-bench-hook.md
+# Do not apply to canonical embedded/**.

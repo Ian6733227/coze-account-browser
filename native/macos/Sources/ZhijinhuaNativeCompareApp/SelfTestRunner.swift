@@ -92,6 +92,48 @@ import NativeCompareCore
         if runtime.fixtureOrigin != nil && LaunchConfiguration.shared.fixtureOrigin != nil {
             try await exercisePersistence(accounts)
         }
+        if LaunchConfiguration.shared.fixtureOrigin != nil {
+            try await verifyProfileNames(accounts)
+        }
+        if restartProbe { try await exercisePopup(accounts[0]) }
+    }
+
+    private func verifyProfileNames(_ accounts: [AccountRecord]) async throws {
+        for account in accounts {
+            let platform = account.platform ?? "coze"
+            let expected = "合成昵称-" + platform
+            for _ in 0..<10 {
+                if (try runtime.store.get(account.id)).profile.name == expected { break }
+                await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+                    runtime.syncProfile(for: account.id) { _ in resume.resume() }
+                }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            record("profile_reader_" + platform, (try runtime.store.get(account.id)).profile.name == expected,
+                   "existing platform reader used the local fixture, without credentials")
+        }
+    }
+
+    private func exercisePopup(_ account: AccountRecord) async throws {
+        guard let session = runtime.sessionById(account.id), let web = session.currentWebView() else {
+            throw NSError(domain: "Harness", code: 7)
+        }
+        let initial = session.tabSnapshots(platform: account.platform ?? "coze").count
+        _ = try await js(session, "Boolean(window.open(location.pathname+location.search+'&popup=1', '_blank'))")
+        let until = ProcessInfo.processInfo.systemUptime + 8
+        var passed = false
+        while ProcessInfo.processInfo.systemUptime < until {
+            if let current = session.currentWebView(), current !== web, !current.isLoading,
+               let value = try? await js(session, "Boolean(window.opener && window.opener.location.origin===location.origin && document.cookie.includes('fixture_account='))"),
+               value as? Bool == true {
+                passed = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let count = session.tabSnapshots(platform: account.platform ?? "coze").count
+        record("popup_preserves_opener_and_container", passed && count == initial + 1, "same-origin auth-style popup")
+        if let tab = session.activeTabId, count == initial + 1 { session.closeTab(tab) }
     }
 
     private func executable(_ args: [String]) async throws -> (Int32, [String: Any]) {
@@ -143,9 +185,10 @@ import NativeCompareCore
                 }
                 let storage = try await js(session, "localStorage.getItem('cold-restart-proof')") as? String
                 let cookie = try await js(session, "document.cookie") as? String ?? ""
+                let cookieKept = cookie.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.contains("cold_restart=\(marker)")
                 record("cold_restart_\(runtime.store.accountNumber(for: account.id)!)",
-                       storage == marker && cookie.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.contains("cold_restart=\(marker)"),
-                       "persistent cookie and storage written by previous process only")
+                       storage == marker && cookieKept,
+                       "storage restored=\(storage == marker), cookie restored=\(cookieKept)")
             }
         } else {
             var markers: [String: String] = [:]
@@ -155,8 +198,17 @@ import NativeCompareCore
                 _ = try await js(session, "localStorage.setItem('cold-restart-proof','\(value)');document.cookie='cold_restart=\(value);path=/;max-age=86400;SameSite=Lax';true")
                 markers[account.id.uuidString.lowercased()] = value
             }
+            // Leave the fixture running briefly after writes, like a completed login.
+            // Re-read via WebKit before asking the app to quit normally.
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            for account in accounts {
+                let session = runtime.sessionById(account.id)!
+                guard try await js(session, "localStorage.getItem('cold-restart-proof')") as? String == markers[account.id.uuidString.lowercased()] else {
+                    throw NSError(domain: "Harness", code: 8)
+                }
+            }
             try AtomicFileWriter.write(JSONEncoder().encode(markers), to: file)
-            record("cold_restart_seeded", markers.count == accounts.count, "seeded unique persistent values")
+            record("cold_restart_seeded", markers.count == accounts.count, "wrote and read back unique persistent values before normal exit")
         }
     }
 }

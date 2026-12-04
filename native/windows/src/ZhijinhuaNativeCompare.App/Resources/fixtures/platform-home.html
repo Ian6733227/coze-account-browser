@@ -1,10 +1,45 @@
-<!DOCTYPE html><html><head><meta charset="utf-8"><title>Fixture</title></head><body>
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Synthetic platform</title>
+<h1 id="platform-label"></h1>
 <script>
-const p=new URLSearchParams(location.search);const a=p.get('account')||'';const pl=p.get('platform')||'coze';
-const key='native-compare.'+pl+'.'+a;
-if(!localStorage.getItem(key))localStorage.setItem(key,a);
-document.cookie='fixture_account='+encodeURIComponent(a)+';path=/';
-setInterval(()=>window.__timerTicks=(window.__timerTicks||0)+1,1000);
-const es=new EventSource('/fixture/background-stream?account='+encodeURIComponent(a));es.onmessage=()=>window.__bgEvents=(window.__bgEvents||0)+1;
-document.addEventListener('visibilitychange',()=>window.__visibility=document.visibilityState);
-</script><h1 id="h"></h1><script>document.getElementById('h').textContent=pl+' '+a;</script></body></html>
+const args = new URLSearchParams(location.search);
+const account = args.get('account') || 'unknown';
+const platform = args.get('platform') || 'coze';
+const key = 'native-compare.' + platform + '.' + account;
+localStorage.setItem(key, account);
+document.cookie = 'fixture_account=' + account + '; path=/';
+window.__NATIVE_FIXTURE__ = { account, platform };
+document.getElementById('platform-label').textContent = platform;
+const nickname = '合成昵称-' + platform;
+const image = document.createElement('img');
+image.src = '/fixture/avatar.png';
+image.alt = nickname;
+if (platform === 'doubao') {
+  image.dataset.testid = 'chat_header_avatar_button';
+  const label = document.createElement('span');
+  label.textContent = nickname;
+  document.body.append(image, label);
+} else if (platform === 'workbuddy') {
+  const button = document.createElement('button');
+  button.className = 'user-menu-trigger';
+  button.dataset.trackId = 'user_avatar_menu';
+  image.className = 'user-menu-trigger-avatar-img';
+  const label = document.createElement('span');
+  label.className = 'user-menu-trigger-name';
+  label.textContent = nickname;
+  button.append(image, label);
+  document.body.append(button);
+} else if (platform === 'aily') {
+  const button = document.createElement('button');
+  button.dataset.testid = 'sidebar_footer_user_menu_trigger';
+  button.append(image);
+  document.body.append(button);
+} else if (platform === 'qwenwork') {
+  sessionStorage.setItem('qwen-work.auth-identity.v1', JSON.stringify({
+    version: 1, userId: 'synthetic', displayName: nickname, avatarUrl: '/fixture/avatar.png', cachedAt: Date.now()
+  }));
+}
+setInterval(() => window.__timerTicks = (window.__timerTicks || 0) + 1, 1000);
+const stream = new EventSource('/fixture/background-stream?account=' + encodeURIComponent(account));
+stream.onmessage = () => window.__bgEvents = (window.__bgEvents || 0) + 1;
+</script></html>

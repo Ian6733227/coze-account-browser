@@ -1,5 +1,7 @@
 """Run a packaged QA app twice against one local origin."""
+import base64
 import json
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
@@ -9,6 +11,16 @@ from urllib.parse import urlsplit
 
 binary, root, page = map(Path, sys.argv[1:])
 html = page.read_bytes()
+png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==')
+seed = [
+    {'id': str(uuid.uuid4()), 'platform': platform, 'name': '测试账号 ' + str(i),
+     'note': '', 'archived': False, 'useProfileName': True, 'avatarMode': 'sync', 'customAvatar': '',
+     'profile': {'name': '', 'avatar': '', 'syncedAt': 0}}
+    for i, platform in enumerate(('coze', 'doubao', 'workbuddy', 'aily', 'qwenwork'), 1)
+]
+with (root / 'accounts.json').open('x') as out:
+    json.dump(seed, out)
+
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -18,6 +30,11 @@ class Fixture(BaseHTTPRequestHandler):
             status, mime, body = 200, 'text/html; charset=utf-8', html
         elif path == '/fixture/background-stream':
             status, mime, body = 200, 'text/event-stream', b'data: tick\n\n'
+        elif path == '/passport/account/info/v2/':
+            status, mime = 200, 'application/json'
+            body = json.dumps({'message': 'success', 'data': {'uid': 'synthetic', 'name': '合成昵称-coze', 'avatar_url': '/fixture/avatar.png'}}).encode()
+        elif path == '/fixture/avatar.png':
+            status, mime, body = 200, 'image/png', png
         else:
             status, mime, body = 404, 'text/plain', b'not found'
         self.send_response(status)

@@ -1,0 +1,9 @@
+{
+  "name": "native-compare-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node run-bench.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

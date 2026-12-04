@@ -468,6 +468,41 @@ internal sealed class MainForm : Form
         return (true, string.Join(",", parts));
     }
 
+    internal async Task<bool> VerifyProfileReadersAsync() {
+        if (!_launch.SelfTest) return false;
+        var platforms = new HashSet<string>();
+        foreach (var account in _store.Accounts) {
+            var platform = account.Platform ?? "coze";
+            await SyncProfileOnceAsync(account.Id);
+            if (_store.Get(account.Id).Profile.Name != "合成昵称-" + platform) return false;
+            platforms.Add(platform);
+        }
+        return platforms.SetEquals(_config.Platforms.Keys);
+    }
+
+    internal async Task<bool> VerifyPopupPreservesOpenerAsync() {
+        if (!_launch.SelfTest) return false;
+        var account = _store.Accounts.First(a => !a.Archived && !_store.IsPaused(a.Id));
+        await SelectAccountAsync(account.Id, false);
+        var session = _sessions[account.Id];
+        var opener = session.ActiveView ?? throw new InvalidOperationException("Missing opener");
+        var before = session.TabSnapshots(account.Platform ?? "coze").Count;
+        await opener.CoreWebView2.ExecuteScriptAsync("Boolean(window.open(location.pathname+location.search+'&popup=1','_blank'))");
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline) {
+            var view = session.ActiveView;
+            if (view != null && view != opener && session.IsPageReady) {
+                var hasOpener = await view.CoreWebView2.ExecuteScriptAsync("Boolean(window.opener && window.opener.location.origin===location.origin && document.cookie.includes('fixture_account='))");
+                var count = session.TabSnapshots(account.Platform ?? "coze").Count;
+                if (session.TabSnapshots(account.Platform ?? "coze").FirstOrDefault(x => x.GetValueOrDefault("active") is true) is { } tab)
+                    session.CloseTab(tab["id"]!.ToString()!);
+                return hasOpener == "true" && count == before + 1;
+            }
+            await Task.Delay(100);
+        }
+        return false;
+    }
+
     internal async Task SeedColdRestartAsync() {
         if (!_launch.SelfTest) throw new InvalidOperationException("仅限合成自检");
         var markers = new Dictionary<string, string>();

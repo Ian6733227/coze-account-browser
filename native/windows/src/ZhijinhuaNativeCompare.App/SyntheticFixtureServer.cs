@@ -73,6 +73,18 @@ internal sealed class SyntheticFixtureServer : IDisposable
             ctx.Response.ContentType = "text/event-stream";
             ctx.Response.OutputStream.Write(body);
         }
+        else if (path == "/passport/account/info/v2/")
+        {
+            ctx.Response.ContentType = "application/json";
+            ctx.Response.OutputStream.Write(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new {
+                message = "success", data = new { uid = "synthetic", name = "合成昵称-coze", avatar_url = "/fixture/avatar.png" }
+            })));
+        }
+        else if (path == "/fixture/avatar.png")
+        {
+            ctx.Response.ContentType = "image/png";
+            ctx.Response.OutputStream.Write(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="));
+        }
         else if (path.StartsWith("/fixture/home", StringComparison.Ordinal))
         {
             var htmlPath = Path.Combine(AppContext.BaseDirectory, "Resources", "fixtures", "platform-home.html");

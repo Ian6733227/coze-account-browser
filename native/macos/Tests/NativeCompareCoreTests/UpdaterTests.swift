@@ -4,6 +4,8 @@ import CryptoKit
 
 private struct FixtureTransport: UpdateManifestTransport {
     let map: [URL: Data]
+    init(_ map: [URL: Data]) { self.map = map }
+
     func fetch(from url: URL) throws -> Data {
         guard let data = map[url] else { throw UpdateError.downloadRejected("fixture miss") }
         return data

@@ -35,6 +35,8 @@ coze-browser.cmd accounts --data-root "%APPDATA%\CozeAccountsBrowser"
 
 本机 IPC：**命名管道** `\\.\pipe\coze-browser-<用户标记>-<资料目录摘要>`，控制元数据在 `%LOCALAPPDATA%\CozeAccountsBrowser\control\`。
 
+Windows 使用 SID 与目录 DACL 校验权限；POSIX 的 0600/0700 位不作为 Windows 安全判断。控制目录要求精确的当前用户 SID。只读配置诊断另兼容提升权限管理员创建的 Administrators 归属文件，不改变控制目录规则。
+
 ## 自动更新（Windows）
 
 - Windows 正式更新通道尚未发布；此代码只作为候选验证，不修改现有 Mac 通道。

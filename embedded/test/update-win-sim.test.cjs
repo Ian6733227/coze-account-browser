@@ -1,0 +1,52 @@
+'use strict';
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const {execFileSync} = require('node:child_process');
+
+test('Windows native signed archive rejects tamper, installs and rolls back on rename failure', {skip: process.platform !== 'win32'}, async t => {
+  const {fingerprint, verifyBundle, install} = require('../src/update-helper-win.cjs');
+  const {windowsPortableDir, windowsUpdateFolder, windowsExe} = require('../src/branding.cjs');
+  const {APP_ID} = require('../src/update-protocol.cjs');
+  const {buildManifest, manifestPath} = require('../src/package-manifest.cjs');
+  const rcedit = require('rcedit');
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'coze-win-update-sim-'));
+  t.after(() => fs.rmSync(parent, {recursive: true, force: true}));
+  const keys = crypto.generateKeyPairSync('ed25519');
+  const publicKey = keys.publicKey.export({type:'spki',format:'pem'});
+  async function writePortable(dir, version) {
+    fs.mkdirSync(path.join(dir, 'resources', 'app'), {recursive: true});
+    const exe = path.join(dir, windowsExe);
+    fs.copyFileSync(process.execPath, exe);
+    await rcedit(exe, {'file-version':version,'product-version':version,'version-string':{FileVersion:version,ProductVersion:version}});
+    fs.writeFileSync(path.join(dir,'resources/app/package.json'),JSON.stringify({version}));
+    fs.writeFileSync(path.join(dir,'resources/app/app-identity.json'),JSON.stringify({appId:APP_ID,version}));
+    fs.writeFileSync(manifestPath(dir),JSON.stringify(buildManifest(dir)));
+  }
+  const target = path.join(parent, windowsPortableDir);
+  const stage = fs.mkdtempSync(path.join(parent,'.ai-workbench-update-'));
+  const incoming = path.join(stage,windowsUpdateFolder);
+  await writePortable(target,'2.4.14');await writePortable(incoming,'2.4.15');
+  const archive = path.join(stage,'download-0.zip');
+  const q = value => "'"+value.replace(/'/g,"''")+"'";
+  execFileSync('powershell.exe',['-NoProfile','-Command',`Compress-Archive -LiteralPath ${q(incoming)} -DestinationPath ${q(archive)}`]);
+  const bytes = fs.readFileSync(archive);
+  const data = {schema:1,appId:APP_ID,platform:'win32',arch:'x64',version:'2.4.15',size:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),urls:['https://github.com/Ian6733227/coze-account-browser/releases/download/v2.4.15/test.zip']};
+  const payload=Buffer.from(JSON.stringify(data));
+  const envelope={payload:payload.toString('base64'),signature:crypto.sign(null,payload,keys.privateKey).toString('base64')};
+  const plan={target,incoming,backup:path.join(stage,'previous'),oldVersion:'2.4.14',version:'2.4.15',expected:fingerprint(target),archive,envelope};
+  const exe = path.join(incoming,windowsExe), original=fs.readFileSync(exe), originalManifest=fs.readFileSync(manifestPath(incoming));
+  fs.appendFileSync(exe,'tamper');
+  fs.writeFileSync(manifestPath(incoming),JSON.stringify(buildManifest(incoming, rel=>!rel.endsWith('package-content-manifest.json'))));
+  await assert.rejects(install(plan,fs,publicKey),/签名压缩包/);
+  assert.equal(fingerprint(target),plan.expected);
+  fs.writeFileSync(exe,original);fs.writeFileSync(manifestPath(incoming),originalManifest);
+  const ops=Object.create(fs);ops.renameSync=(from,to)=>{if(from===incoming)throw new Error('synthetic rename failure');return fs.renameSync(from,to);};
+  await assert.rejects(install(plan,ops,publicKey),/synthetic rename/);
+  assert.equal(fingerprint(target),plan.expected);
+  assert.equal((await install(plan,fs,publicKey)).phase,'installed');
+  verifyBundle(target,'2.4.15');verifyBundle(plan.backup,'2.4.14');
+});

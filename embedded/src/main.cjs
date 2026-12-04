@@ -17,6 +17,7 @@ const { deadline } = require('./closing.cjs');
 const { themes } = require('./themes.cjs');
 const {Updater} = require('./updater.cjs');
 const {displayName,internalName} = require('./branding.cjs');
+const {isWin, legacyAccountsFile} = require('./platform.cjs');
 const TOOL_LINKS = Object.freeze({
   remoteDisplay: 'https://soft.jiunai.tech/mac-remote-display/',
   displayControl: 'https://soft.jiunai.tech/mac-display-control/',
@@ -56,11 +57,13 @@ else {
     app.setAboutPanelOptions({ applicationName: displayName, applicationVersion: app.getVersion(),
       iconPath: path.join(__dirname, '../assets/zhijinhua-app.png'),
       copyright: '智进化 · 多账号工作台' });
-    const store = new Store(root, testing || rootIndex >= 0 ? null : path.join(app.getPath('appData'), 'CozeAccounts', 'accounts.json'));
+    const legacy = legacyAccountsFile();
+    const store = new Store(root, testing || rootIndex >= 0 || !legacy ? null : legacy);
     nativeTheme.themeSource = themes[store.theme].scheme;
     win = new BrowserWindow({ width: 1280, height: 840, minWidth: 960, minHeight: 650,
       show: !(testing && process.argv.includes('--hidden-test')),
-      title: displayName, titleBarStyle: 'hiddenInset', backgroundColor: themes[store.theme].colors.surface,
+      title: displayName, ...(isWin ? {icon: path.join(__dirname, '../assets/zhijinhua-app.png')} : {titleBarStyle: 'hiddenInset'}),
+      backgroundColor: themes[store.theme].colors.surface,
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.on('close', event => {
       if (quitting) return;
@@ -76,7 +79,8 @@ else {
     win.webContents.on('will-navigate', event => event.preventDefault());
     const readState = () => ({...browser.state(), updater:updater?.snapshot()});
     const notify = coalesceUpdates(() => { if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('coze:update', readState()); });
-    updater = new Updater({root, version:app.getVersion(), appPath:path.resolve(path.dirname(process.execPath), '../..'),
+    const appPath = isWin ? path.dirname(process.execPath) : path.resolve(path.dirname(process.execPath), '../..');
+    updater = new Updater({root, version:app.getVersion(), appPath,
       publicKey:fs.readFileSync(path.join(__dirname, 'update-public-key.pem')), onChange:() => notify.flush(),
       ...(testing ? {fetch:async () => { throw new Error('Offline test'); }} : {})});
     browser.onUpdate = immediate => immediate === true ? notify.flush() : notify();
@@ -294,7 +298,12 @@ else {
       })().catch(() => { console.error('COZE_SHUTDOWN_UNCONFIRMED'); app.exit(1); });
     });
     if (testing) {
-      try { await require(process.argv.includes('--background-check') ? '../test/background-test.cjs' : '../test/browser-test.cjs').run({ app, win, browser, store, updater, root }); if(process.argv.includes('--update-e2e-install')) app.quit(); else {await control?.close(); await browser.dispose(); app.exit(0);} }
+      try {
+        const suite = process.argv.includes('--background-check') ? '../test/background-test.cjs' : '../test/browser-test.cjs';
+        await require(suite).run({ app, win, browser, store, updater, root, control });
+        if (process.argv.includes('--update-e2e-install')) app.quit();
+        else { await control?.close(); await browser.dispose(); app.exit(0); }
+      }
       catch (err) { console.error('BROWSER_TEST_FAILED', err?.stack || String(err)); await control?.close(); await browser.dispose(); app.exit(1); }
     }
 

@@ -1,0 +1,58 @@
+# Windows 便携版（候选）
+
+## 资料目录
+
+- 默认：`%APPDATA%\CozeAccountsBrowser`（与 CLI `--data-root` 默认一致）
+- **不会**从 macOS 拷贝或迁移任何真实登录资料；Windows 需在各平台网页单独登录。
+- 路径含中文或空格时已按 Unicode 路径设计；请在 `%TEMP%` 下用合成目录做验收。
+
+## 便携 ZIP
+
+在 **Windows x64** 上：
+
+```powershell
+cd embedded
+npm ci --ignore-scripts
+node node_modules/electron/install.js
+node scripts/package-win.cjs
+```
+
+产物：
+
+- `embedded/dist/智进化 AI 聚合工作台-2.4.15-windows-x64.zip` — 用户便携包（含 `CozeAccountBrowser.exe` 与 Electron 运行时）
+- `embedded/dist/ZhijinhuaAIWorkbench-2.4.15-update-windows-x64.zip` — 待发布的更新候选包（根目录为 `智进化 AI 聚合工作台/`）
+- 更新元数据文件名：`update-windows-x64.json`（官网 feed：`https://soft.jiunai.tech/updates/ai-workbench/windows-x64.json`）
+
+## CLI
+
+```cmd
+cd 智进化 AI 聚合工作台\resources\app\bin
+coze-browser.cmd launch
+coze-browser.cmd accounts --data-root "%APPDATA%\CozeAccountsBrowser"
+```
+
+或使用 `coze-browser.ps1`。均通过 `ELECTRON_RUN_AS_NODE=1` 调用捆绑的 `CozeAccountBrowser.exe`，**不需要**全局 Node。
+
+本机 IPC：**命名管道** `\\.\pipe\coze-browser-<用户标记>-<资料目录摘要>`，控制元数据在 `%LOCALAPPDATA%\CozeAccountsBrowser\control\`。
+
+## 自动更新（Windows）
+
+- Windows 正式更新通道尚未发布；此代码只作为候选验证，不修改现有 Mac 通道。
+
+- 仅消费 `platform: win32`、`arch: x64` 的签名清单；**不会**安装 macOS 包。
+- 退出确认与 Ed25519 / SHA256 / 尺寸校验与 macOS 一致。
+- 独立引导进程在 `%LOCALAPPDATA%\CozeAccountsBrowser\UpdateBootstrap\` 运行，避免从应用目录内启动 helper 导致 exe 被锁无法替换。
+- 失败时保留 `previous` 目录作回退；与 macOS 的 `previous.app` 对应。
+
+## 原生验收（Codex / CI）
+
+```powershell
+cd embedded
+node --test test/*.test.cjs
+node scripts/package-win.cjs
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-native-check.ps1
+```
+
+清理：仅删除脚本创建的 `%TEMP%\coze-win-accept-*` 与本地 `embedded/dist`（如需要）。
+
+**说明：** `update-win-sim.test.cjs` 仅在 Windows 执行，Mac 会明确跳过；它用合成密钥和测试程序验证压缩包篡改拒绝、替换与回退。Wine 不构成 Windows 验收。

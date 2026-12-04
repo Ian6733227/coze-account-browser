@@ -30,6 +30,18 @@ public struct AccountRecord: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct TabResumeState: Codable, Equatable, Sendable {
+    public var tabId: String
+    public var url: String
+    public var primary: Bool
+}
+
+public struct AccountWebResume: Codable, Equatable, Sendable {
+    public var accountId: UUID
+    public var tabs: [TabResumeState]
+    public var activeTabId: String?
+}
+
 public struct UIState: Codable, Equatable, Sendable {
     public var sidebarCollapsed: Bool
     public var resume: ResumePointer?
@@ -37,6 +49,9 @@ public struct UIState: Codable, Equatable, Sendable {
     public var platformView: String
     public var theme: String
     public var refreshMinutes: Int
+    public var showArchived: Bool
+    public var pausedAccountIds: [UUID]
+    public var webResume: [AccountWebResume]
 
     public init(
         sidebarCollapsed: Bool = false,
@@ -44,7 +59,10 @@ public struct UIState: Codable, Equatable, Sendable {
         sidebarOrder: [UUID] = [],
         platformView: String = "all",
         theme: String = "classic",
-        refreshMinutes: Int = 0
+        refreshMinutes: Int = 0,
+        showArchived: Bool = false,
+        pausedAccountIds: [UUID] = [],
+        webResume: [AccountWebResume] = []
     ) {
         self.sidebarCollapsed = sidebarCollapsed
         self.resume = resume
@@ -52,6 +70,9 @@ public struct UIState: Codable, Equatable, Sendable {
         self.platformView = platformView
         self.theme = theme
         self.refreshMinutes = refreshMinutes
+        self.showArchived = showArchived
+        self.pausedAccountIds = pausedAccountIds
+        self.webResume = webResume
     }
 }
 

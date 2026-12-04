@@ -8,64 +8,107 @@ final class AppRuntime: BrowserControlState {
     let store: AccountStore
     private(set) var selectedAccountId: UUID?
     var sidebarCollapsed: Bool { store.ui.sidebarCollapsed }
-    var isBusy: Bool = false
+    var isBusy = false
 
+    let synthetic: Bool
+    let fixtureServer: SyntheticFixtureServer?
     private var sessions: [UUID: AccountSession] = [:]
     private var refreshTimer: Timer?
     private var refreshCoalesceWorkItem: DispatchWorkItem?
-
+    private var refreshInFlight = false
     weak var windowController: MainWindowController?
 
-    init(paths: DataPaths, config: SharedConfig, store: AccountStore) {
+    init(paths: DataPaths, config: SharedConfig, store: AccountStore, synthetic: Bool) {
         self.paths = paths
         self.config = config
         self.store = store
-        bootstrapSessions()
+        self.synthetic = synthetic
+        if synthetic {
+            let server = SyntheticFixtureServer()
+            try? server.start()
+            fixtureServer = server
+        } else {
+            fixtureServer = nil
+        }
+        bootstrapAllAccounts()
         scheduleRefreshTimer()
     }
 
-    func bootstrapSessions() {
+    func bootstrapAllAccounts() {
+        if let saved = store.ui.webResume.first(where: { _ in true }) {
+            _ = saved
+        }
         let startup = store.startupSelection()
+        selectedAccountId = startup?.accountId ?? store.orderedAccounts().first(where: { !$0.archived })?.id
         for account in store.orderedAccounts() where !account.archived {
+            guard !store.isPaused(account.id) else { continue }
             let session = session(for: account)
-            if account.id == startup?.accountId {
-                selectedAccountId = account.id
+            let platform = account.platform ?? "coze"
+            let home = navigationHome(platform: platform, accountId: account.id)
+            if let saved = store.ui.webResume.first(where: { $0.accountId == account.id }), !saved.tabs.isEmpty {
+                session.restoreTabs(from: saved, baseResolver: { navigationHome(platform: platform, accountId: account.id) })
+            } else if account.id == startup?.accountId {
+                let url = startup?.url.map { synthetic ? home.absoluteString : $0 } ?? home.absoluteString
+                session.ensurePrimaryLoaded(url: url, platform: platform)
+            } else {
+                session.ensurePrimaryLoaded(url: home.absoluteString, platform: platform)
             }
         }
-        if let startup, let session = sessions[startup.accountId], !accountIsPaused(startup.accountId) {
-            let platform = (try? store.get(startup.accountId)).flatMap { $0.platform } ?? "coze"
-            let home = config.platforms[platform]?.home ?? config.platforms["coze"]!.home
-            let url = startup.url ?? home
-            session.loadPrimary(url: url)
-        } else if selectedAccountId == nil {
-            selectedAccountId = store.orderedAccounts().first(where: { !$0.archived })?.id
+        if let selectedAccountId {
+            select(accountId: selectedAccountId)
         }
-        if let selectedAccountId { sessions[selectedAccountId]?.setVisible(true) }
+    }
+
+    func navigationHome(platform: String, accountId: UUID) -> URL {
+        if synthetic, let fixtureServer {
+            return fixtureServer.homeURL(platform: platform, accountId: accountId)
+        }
+        let home = config.platforms[platform]?.home ?? config.platforms["coze"]!.home
+        return URL(string: home)!
     }
 
     func session(for account: AccountRecord) -> AccountSession {
         if let existing = sessions[account.id] { return existing }
-        let session = AccountSession(accountId: account.id, paths: paths, config: config)
+        let session = AccountSession(
+            accountId: account.id,
+            platform: account.platform ?? "coze",
+            paths: paths,
+            config: config,
+            syntheticBase: fixtureServer?.baseURL
+        )
         sessions[account.id] = session
         return session
     }
 
-    func accountHomes() -> [String: String] { config.platforms.mapValues(\.home) }
+    func accountHomes() -> [String: String] {
+        if synthetic { return config.platforms.mapValues { _ in fixtureServer!.baseURL.absoluteString } }
+        return config.platforms.mapValues(\.home)
+    }
 
     func select(accountId: UUID) {
-        guard sessions[accountId] != nil else { return }
-        for (id, session) in sessions {
-            session.setVisible(id == accountId)
+        guard let account = try? store.get(accountId) else { return }
+        if store.isPaused(accountId) {
+            let home = navigationHome(platform: account.platform ?? "coze", accountId: accountId).absoluteString
+            try? store.setPaused(accountId, paused: false)
+            session(for: account).resume(homeURL: home, platform: account.platform ?? "coze")
         }
+        let home = navigationHome(platform: account.platform ?? "coze", accountId: accountId)
+        session(for: account).ensurePrimaryLoaded(url: home.absoluteString, platform: account.platform ?? "coze")
         selectedAccountId = accountId
-        windowController?.reloadSidebar()
-        windowController?.layoutWebViews()
+        for (id, session) in sessions { session.setSelected(id == accountId) }
+        if let url = session(for: account).activeURL {
+            try? store.setResume(accountId: accountId, url: url.absoluteString)
+        }
+        windowController?.reloadChrome()
+        windowController?.layoutWebArea()
     }
 
     func openPage(accountId: UUID, url: String) -> [String: AnyCodable] {
-        let session = sessions[accountId] ?? session(for: try! store.get(accountId))
+        let account = try! store.get(accountId)
+        let session = session(for: account)
         let created = session.openTab(url: url)
         select(accountId: accountId)
+        windowController?.restoreAndFocus()
         return [
             "effect": AnyCodable(created ? "navigation_started" : "existing_page_selected"),
             "accountId": AnyCodable(accountId.uuidString),
@@ -74,23 +117,23 @@ final class AppRuntime: BrowserControlState {
     }
 
     func openAll() {
-        for account in store.orderedAccounts() where !account.archived {
+        for account in store.orderedAccounts() where !account.archived && !store.isPaused(account.id) {
             let platform = account.platform ?? "coze"
-            let home = config.platforms[platform]?.home ?? config.platforms["coze"]!.home
-            if !accountIsPaused(account.id) {
-                session(for: account).ensurePrimaryLoaded(home)
-            }
+            let home = navigationHome(platform: platform, accountId: account.id).absoluteString
+            session(for: account).ensurePrimaryLoaded(url: home, platform: platform)
         }
+        windowController?.restoreAndFocus()
     }
 
     func setSidebarCollapsed(_ collapsed: Bool) {
-        try? store.setSidebarCollapsed(collapsed)
+        do { try store.setSidebarCollapsed(collapsed) } catch { windowController?.presentError(error) }
         windowController?.applySidebarLayout()
     }
 
     func snapshot(version: String) -> [String: AnyCodable] {
         let accounts: [[String: Any]] = store.accounts.enumerated().map { index, account in
             let session = sessions[account.id]
+            let err: Any = session?.lastError.map { $0 as Any } ?? NSNull()
             return [
                 "number": index + 1,
                 "id": account.id.uuidString,
@@ -99,15 +142,15 @@ final class AppRuntime: BrowserControlState {
                 "archived": account.archived,
                 "selected": account.id == selectedAccountId,
                 "running": session?.isRunning ?? false,
-                "paused": accountIsPaused(account.id),
+                "paused": store.isPaused(account.id),
                 "loading": session?.isLoading ?? false,
                 "crashed": false,
-                "error": session?.lastError as Any
+                "error": err
             ]
         }
         var pages: [[String: Any]] = []
         if let selectedAccountId, let session = sessions[selectedAccountId] {
-            pages = session.tabSnapshots()
+            pages = session.tabSnapshots(platform: (try? store.get(selectedAccountId).platform) ?? "coze")
         }
         return [
             "protocolVersion": AnyCodable(1),
@@ -121,55 +164,100 @@ final class AppRuntime: BrowserControlState {
     }
 
     func refreshAllOpenPages() {
-        guard !isBusy else { return }
+        guard !isBusy, !refreshInFlight else { return }
         refreshCoalesceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            for (id, session) in self.sessions where !self.accountIsPaused(id) && session.isRunning {
-                session.reloadAllTabs()
+            self.refreshInFlight = true
+            defer { self.refreshInFlight = false }
+            for (id, session) in self.sessions where !self.store.isPaused(id) && session.isRunning {
+                session.reloadAllTabs(skipIfLoading: true)
             }
         }
         refreshCoalesceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
-    func prepareQuit() {
+    func persistWebState() throws {
+        let states = sessions.compactMap { id, session -> AccountWebResume? in
+            guard session.isRunning else { return nil }
+            return session.exportResume(accountId: id)
+        }
+        try store.saveWebResume(states)
+    }
+
+    func prepareQuit(nonce: String?) throws {
         refreshTimer?.invalidate()
+        try persistWebState()
+        if let nonce { try ShutdownReceiptWriter.write(paths: paths, nonce: nonce) }
         for session in sessions.values { session.teardown() }
     }
 
-    func accountIsPaused(_ id: UUID) -> Bool {
-        sessions[id]?.isPaused ?? false
-    }
-
-    func pauseAccount(_ id: UUID) {
+    func pauseAccount(_ id: UUID) throws {
         sessions[id]?.pause()
-        windowController?.layoutWebViews()
+        try store.setPaused(id, paused: true)
+        try persistWebState()
+        windowController?.layoutWebArea()
     }
 
-    func resumeAccount(_ id: UUID, homeURL: String) {
-        let session = session(for: try! store.get(id))
-        session.resume(homeURL: homeURL)
-        windowController?.layoutWebViews()
+    func removeClearedAccount(_ id: UUID) throws {
+        try store.remove(id: id)
+        if selectedAccountId == id { selectedAccountId = nil }
+        if let next = store.orderedAccounts().first(where: { !$0.archived }) { select(accountId: next.id) }
     }
 
-    func clearAccountData(id: UUID) throws {
+    func closePage(accountId: UUID, tabId: String) {
+        sessions[accountId]?.closeTab(tabId)
+        windowController?.layoutWebArea()
+    }
+
+    func clearAccountData(id: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
+        guard store.accounts.contains(where: { $0.id == id }) else { completion(.failure(StoreError.notFound)); return }
         sessions[id]?.teardown()
         sessions.removeValue(forKey: id)
-        let profileDir = paths.sessionDirectory(accountId: id)
-        if FileManager.default.fileExists(atPath: profileDir.path) {
-            let sem = DispatchSemaphore(value: 0)
-            WKWebsiteDataStore.remove(forIdentifier: id) { sem.signal() }
-            sem.wait()
+        WKWebsiteDataStore.remove(forIdentifier: id) { error in
+            if let error { completion(.failure(error)) }
+            else { completion(.success(())) }
         }
     }
 
-    private func scheduleRefreshTimer() {
+    func syncProfile(for accountId: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
+        let account = try! store.get(accountId)
+        guard account.avatarMode != "custom", account.useProfileName || account.profileNamePreference != false else {
+            completion(.success(())); return
+        }
+        let platform = account.platform ?? "coze"
+        sessions[accountId]?.syncProfile(platform: platform, synthetic: synthetic) { [weak self] name, avatarURL in
+            guard let self else { return }
+            guard let name, !name.isEmpty else { completion(.success(())); return }
+            if account.useProfileName {
+                do {
+                    try self.store.profile(id: accountId, name: name, avatar: avatarURL ?? "")
+                    self.windowController?.reloadChrome()
+                    completion(.success(()))
+                } catch { completion(.failure(error)) }
+            } else {
+                completion(.success(()))
+            }
+        }
+    }
+
+    func scheduleRefreshTimer() {
         refreshTimer?.invalidate()
         let minutes = store.ui.refreshMinutes
         guard minutes > 0 else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(minutes * 60), repeats: true) { [weak self] _ in
             self?.refreshAllOpenPages()
         }
+    }
+
+    func attachAllWebViews(to container: NSView) {
+        for (_, session) in sessions { session.attach(to: container) }
+    }
+
+    func sessionById(_ id: UUID) -> AccountSession? { sessions[id] }
+
+    func forEachSession(_ block: (AccountSession) -> Void) {
+        for session in sessions.values { block(session) }
     }
 }

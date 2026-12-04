@@ -24,6 +24,7 @@ public final class AccountStore: @unchecked Sendable {
     public init(paths: DataPaths, config: SharedConfig) throws {
         self.paths = paths
         self.config = config
+        self.ui = UIState()
         try paths.ensureRoot()
         if FileManager.default.fileExists(atPath: paths.accountsFile.path) {
             let data = try Data(contentsOf: paths.accountsFile)
@@ -197,6 +198,30 @@ public final class AccountStore: @unchecked Sendable {
         try persistUI()
     }
 
+    public func setShowArchived(_ value: Bool) throws {
+        ui.showArchived = value
+        try persistUI()
+    }
+
+    public func isPaused(_ id: UUID) -> Bool {
+        ui.pausedAccountIds.contains(id)
+    }
+
+    public func setPaused(_ id: UUID, paused: Bool) throws {
+        _ = try get(id)
+        if paused {
+            if !ui.pausedAccountIds.contains(id) { ui.pausedAccountIds.append(id) }
+        } else {
+            ui.pausedAccountIds.removeAll { $0 == id }
+        }
+        try persistUI()
+    }
+
+    public func saveWebResume(_ states: [AccountWebResume]) throws {
+        ui.webResume = states
+        try persistUI()
+    }
+
     public func setResume(accountId: UUID, url: String?) throws {
         let account = try get(accountId)
         let safe = url.flatMap { URLPolicy.safeResumeURL($0, platform: account.platform ?? "coze") }
@@ -236,6 +261,8 @@ public final class AccountStore: @unchecked Sendable {
         if copy.platformView != "all" && !config.knownPlatform(copy.platformView) { copy.platformView = "all" }
         if ![0, 15, 30, 60, 1440].contains(copy.refreshMinutes) { copy.refreshMinutes = 0 }
         if let resume = copy.resume, !ids.contains(resume.accountId) { copy.resume = nil }
+        copy.pausedAccountIds = copy.pausedAccountIds.filter { ids.contains($0) }
+        copy.webResume = copy.webResume.filter { ids.contains($0.accountId) }
         return copy
     }
 

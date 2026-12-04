@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Fixture Home</title>
+<script>
+(function() {
+  const params = new URLSearchParams(location.search);
+  const account = params.get('account') || 'unknown';
+  const platform = params.get('platform') || 'coze';
+  const key = `native-compare.${platform}.${account}`;
+  localStorage.setItem(key, account);
+  document.cookie = `fixture_account=${account}; path=/`;
+  window.__NATIVE_FIXTURE__ = { account, platform, visibility: document.visibilityState };
+  setInterval(() => { window.__timerTicks = (window.__timerTicks || 0) + 1; }, 1000);
+})();
+</script>
+</head>
+<body>
+<h1 id="platform-label"></h1>
+<p id="account-label"></p>
+<p id="visibility"></p>
+<script>
+const p = new URLSearchParams(location.search);
+document.getElementById('platform-label').textContent = '平台: ' + (p.get('platform') || '');
+document.getElementById('account-label').textContent = '账号: ' + (p.get('account') || '');
+document.addEventListener('visibilitychange', () => {
+  document.getElementById('visibility').textContent = 'visibility=' + document.visibilityState;
+  window.__NATIVE_FIXTURE__.visibility = document.visibilityState;
+});
+const src = new EventSource('/fixture/background-stream?account=' + encodeURIComponent(p.get('account')||''));
+src.onmessage = () => { window.__bgEvents = (window.__bgEvents || 0) + 1; };
+</script>
+</body>
+</html>

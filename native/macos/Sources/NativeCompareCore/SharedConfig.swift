@@ -17,7 +17,8 @@ public struct SharedConfig: Sendable {
     public let profileScripts: [String: String]
     public let identity: AppIdentity
 
-    public static func load(bundle: Bundle = .module) throws -> SharedConfig {
+    public static func load(bundle: Bundle? = nil) throws -> SharedConfig {
+        let bundle = bundle ?? .module
         let identity = try AppIdentity.load(bundle: bundle)
         let platforms = try decodeDict(PlatformDef.self, name: "platforms", bundle: bundle)
         let themes = try decodeDict(ThemeDef.self, name: "themes", bundle: bundle)

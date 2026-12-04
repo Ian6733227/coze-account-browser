@@ -7,13 +7,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var instanceLock: SingleInstanceLock?
     private var controlServer: ControlServer?
     var runtime: AppRuntime?
+    private var shutdownNonce: String?
+    private var selfTestRunner: SelfTestRunner?
+    private var testExitCode: Int32?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         do {
             let config = try SharedConfig.load()
-            let root = RuntimeOptions.shared.dataRoot ?? DataPaths.defaultRoot(identity: config.identity)
+            let launch = LaunchConfiguration.shared
+            let root = launch.dataRoot ?? DataPaths.defaultRoot(identity: config.identity)
             let paths = try DataPaths(root: root, identity: config.identity)
+            try paths.ensureRoot()
             instanceLock = SingleInstanceLock(url: paths.lockFile)
             guard instanceLock?.tryAcquire() == true else {
                 presentAlert("已有原生对照版实例正在运行（同一资料目录）。")
@@ -21,17 +26,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             let store = try AccountStore(paths: paths, config: config)
-            let runtime = AppRuntime(paths: paths, config: config, store: store)
+            let synthetic = launch.synthetic || launch.selfTest
+            let runtime = AppRuntime(paths: paths, config: config, store: store, synthetic: synthetic)
             self.runtime = runtime
+            shutdownNonce = UUID().uuidString
             let token = randomControlToken()
             let dispatcher = ControlDispatcher(store: store, config: config, version: config.identity.version, browser: runtime)
             dispatcher.isBusy = { [weak runtime] in runtime?.isBusy ?? false }
+            dispatcher.performOnBrowser = { work in
+                if Thread.isMainThread { return try work() }
+                var output: Result<[String: AnyCodable], Error>!
+                DispatchQueue.main.sync {
+                    output = Result { try work() }
+                }
+                return try output.get()
+            }
             let server = ControlServer(paths: paths, token: token, dispatcher: dispatcher)
             try server.start()
             controlServer = server
             windowController = MainWindowController(runtime: runtime)
             windowController?.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
+            if launch.selfTest {
+                let manifest = launch.qaManifestPath ?? paths.root.appendingPathComponent("self-test-results.json")
+                let runner = SelfTestRunner(runtime: runtime, paths: paths, manifestPath: manifest)
+                selfTestRunner = runner
+                runner.run { [weak self] code in
+                    self?.testExitCode = code
+                    NSApp.terminate(nil)
+                }
+            }
         } catch {
             presentAlert(error.localizedDescription)
             NSApp.terminate(nil)
@@ -39,18 +63,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        runtime?.prepareQuit()
+        do {
+            if let runtime, let nonce = shutdownNonce {
+                try runtime.prepareQuit(nonce: nonce)
+            }
+        } catch {
+            presentAlert("退出保存未完成：\(error.localizedDescription)")
+            return .terminateCancel
+        }
         controlServer?.stop()
         instanceLock?.release()
         return .terminateNow
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let window = windowController?.window {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-        }
+        windowController?.restoreAndFocus()
         return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let code = testExitCode { exit(code) }
     }
 
     private func presentAlert(_ message: String) {
@@ -67,16 +99,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
-    }
-}
-
-enum RuntimeOptions {
-    static let shared = RuntimeOptions()
-    var dataRoot: URL?
-    private init() {
-        let args = CommandLine.arguments
-        if let idx = args.firstIndex(of: "--data-root"), idx + 1 < args.count {
-            dataRoot = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
-        }
     }
 }

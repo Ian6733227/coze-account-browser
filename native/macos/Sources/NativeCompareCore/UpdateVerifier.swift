@@ -18,8 +18,9 @@ public struct SignedUpdateEnvelope: Codable {
 }
 
 public enum UpdateVerifier {
-    public static func loadPublicKey(bundle: Bundle = .module) throws -> Data {
-        guard let url = bundle.url(forResource: "update-native-public-key", withExtension: "pem") else {
+    public static func loadPublicKey(bundle: Bundle? = nil) throws -> Data {
+        let bundle = bundle ?? .module
+        guard let url = bundle.url(forResource: "update-public-key", withExtension: "pem") else {
             throw NSError(domain: "NativeCompare", code: 30, userInfo: [NSLocalizedDescriptionKey: "缺少更新公钥"])
         }
         let pem = try String(contentsOf: url, encoding: .utf8)
@@ -70,5 +71,11 @@ public enum UpdateVerifier {
 
     public static func checkFeedPublished(config: [String: Any]) -> Bool {
         config["defaultChannelPublished"] as? Bool ?? false
+    }
+
+    public static func loadUpdateConfig() -> [String: Any] {
+        guard let data = BundleResources.data(named: "update-native-config", extension: "json"),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return json
     }
 }

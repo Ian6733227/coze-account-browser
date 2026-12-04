@@ -3,7 +3,7 @@
   "bundleId": "cn.zhijinhua.workbench.nativecompare",
   "displayName": "智进化 AI 聚合工作台 · 原生对照版",
   "internalName": "ZhijinhuaNativeCompare",
-  "version": "0.1.0-nativecompare",
+  "version": "0.1.0",
   "protocolVersion": 1,
   "minimumMacOS": "14.0",
   "dataDirName": "ZhijinhuaWorkbenchNativeCompare",

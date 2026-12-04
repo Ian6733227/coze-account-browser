@@ -102,7 +102,7 @@ struct CLI {
                 return
             }
             if parser.command == "launch" {
-                try launchApp(paths: paths)
+                try launchApp(paths: paths, synthetic: ProcessInfo.processInfo.environment["NATIVE_COMPARE_SYNTHETIC"] == "1")
                 let reply = try waitForStatus(paths: paths, timeout: parser.timeout)
                 _ = printJSON(reply, exit: (reply["ok"] as? Bool) == true ? 0 : 1)
                 return
@@ -124,13 +124,22 @@ struct CLI {
         }
     }
 
-    static func launchApp(paths: DataPaths) throws {
+    static func launchApp(paths: DataPaths, synthetic: Bool) throws {
+        if (try? ControlEndpointValidator.validateClientAccess(paths: paths)) != nil,
+           let live = try? ControlClient.request(paths: paths, command: "status", params: [:], timeout: 1),
+           live["ok"] as? Bool == true,
+           let result = live["result"] as? [String: Any],
+           result["endpointVersion"] as? String == NativeCompareMetadata.ipcEndpointVersion {
+            return
+        }
         let exe = ProcessInfo.processInfo.arguments[0]
         let appExec = URL(fileURLWithPath: exe).deletingLastPathComponent().appendingPathComponent("ZhijinhuaNativeCompare")
         let binary = FileManager.default.fileExists(atPath: appExec.path) ? appExec.path : exe
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
-        process.arguments = ["--data-root", paths.root.path]
+        var args = ["--data-root", paths.root.path]
+        if synthetic { args.append("--synthetic") }
+        process.arguments = args
         try process.run()
     }
 

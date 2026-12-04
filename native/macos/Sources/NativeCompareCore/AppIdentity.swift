@@ -12,7 +12,8 @@ public struct AppIdentity: Codable, Sendable {
     public let electronDataDirName: String
     public let candidateRootMarker: String
 
-    public static func load(bundle: Bundle = .module) throws -> AppIdentity {
+    public static func load(bundle: Bundle? = nil) throws -> AppIdentity {
+        let bundle = bundle ?? .module
         guard let url = bundle.url(forResource: "app-identity", withExtension: "json") else {
             throw NSError(domain: "NativeCompare", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing app-identity.json"])
         }

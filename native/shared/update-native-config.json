@@ -12,7 +12,7 @@
       "serverFeed": "https://soft.jiunai.tech/updates/zhijinhua-native-compare/windows-x64.json"
     }
   },
-  "publicKeyResource": "update-native-public-key.pem",
+  "publicKeyResource": "update-public-key.pem",
   "maxPackageBytes": 536870912,
   "allowedDownloadHostnames": [
     "github.com",

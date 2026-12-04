@@ -16,7 +16,8 @@ let package = Package(
         ),
         .executableTarget(
             name: "ZhijinhuaNativeCompareApp",
-            dependencies: ["NativeCompareCore"]
+            dependencies: ["NativeCompareCore"],
+            resources: [.copy("Resources/help"), .copy("Resources/fixtures"), .copy("Resources/platform-icons"), .copy("Resources/App.icns")]
         ),
         .executableTarget(
             name: "ZhijinhuaNativeCompareCLI",

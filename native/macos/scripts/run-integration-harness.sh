@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
-# Runs on M2 against QA bundle + synthetic data root only. Never touches Electron defaults.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-RUN_ID="native-compare-harness-$(date +%s)-$$"
-QA_ROOT="/tmp/${RUN_ID}"
-MANIFEST="$QA_ROOT/ownership-manifest.json"
+export RUN_ID="${RUN_ID:-mac-harness-$(date +%s)-$$}"
+QA_ROOT="${QA_ROOT:-$ROOT/.qa-run/$RUN_ID}"
+MANIFEST="$QA_ROOT/self-test-results.json"
 mkdir -p "$QA_ROOT"
-echo "{\"runId\":\"$RUN_ID\",\"paths\":[\"$QA_ROOT\"]}" > "$MANIFEST"
-export QA_ROOT
 "$ROOT/packaging/build.sh"
-APP="$ROOT/dist/智进化 AI 聚合工作台 · 原生对照版.app"
-CLI="$APP/Contents/MacOS/zhijinhua-native-compare"
-"$APP/Contents/MacOS/ZhijinhuaNativeCompare" --data-root "$QA_ROOT" &
-PID=$!
-echo "$PID" > "$QA_ROOT/pidfile"
-sleep 2
-"$CLI" --data-root "$QA_ROOT" status
-"$CLI" --data-root "$QA_ROOT" accounts
-kill "$PID" || true
-rm -rf "$QA_ROOT"
-echo "Harness complete (synthetic root removed)."
+APP="$ROOT/dist/$RUN_ID/智进化 AI 聚合工作台 · 原生对照版.app"
+EXE="$APP/Contents/MacOS/ZhijinhuaNativeCompare"
+test -x "$EXE"
+echo "{\"runId\":\"$RUN_ID\",\"dataRoot\":\"$QA_ROOT\",\"app\":\"$APP\"}" > "$QA_ROOT/ownership-manifest.json"
+set +e
+"$EXE" --data-root "$QA_ROOT" --synthetic --self-test --qa-manifest "$MANIFEST"
+CODE=$?
+set -e
+test -f "$MANIFEST" || { echo "self-test manifest missing at $MANIFEST"; exit 1; }
+echo "Integration harness done exit=$CODE results=$MANIFEST"
+exit "$CODE"

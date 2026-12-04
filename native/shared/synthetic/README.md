@@ -1,0 +1,1 @@
+Loopback-only fixture pages served by `SyntheticFixtureServer` when `--synthetic` is enabled. No outbound platform requests.

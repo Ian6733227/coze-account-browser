@@ -4,7 +4,8 @@
 
 | # | 需求 | macOS | Windows | 验证命令 / 备注 |
 |---|---|---|---|---|
-| 1 | 单窗口、5+ 独立会话、平台筛选 | impl | impl | `swift test` / `dotnet test`（编号 unverified） |
+| 1 | 单窗口、5+ 独立会话、平台筛选 | **impl R2** | impl R1 | mac: `run-integration-harness.sh`（M2，未在 Pro 跑） |
+| 1 | 启动加载全部未隐藏账号 | **impl R2 synthetic** | partial R1 | mac 合成 loopback，非 synthetic 仍走真实 home URL |
 | 1 | UUID 固定编号含隐藏、排序不重编号 | impl | impl | `StoreTests` / `AccountStoreTests`（mac unverified） |
 | 1 | 安全 resume 路径 | impl | impl | `URLPolicyTests` |
 | 2 | 编辑名称/备注/头像、平台默认图标 | partial | partial | 编辑对话框 impl；自动头像同步 **partial**（脚本已注入，CDN fetch **unverified**） |

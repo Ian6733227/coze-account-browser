@@ -27,16 +27,17 @@ public final class ControlServer {
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         _ = withUnsafeMutablePointer(to: &addr.sun_path.0) { ptr in
-            socketPath.withCString { strncpy(ptr, $0, MemoryLayout.size(ofValue: addr.sun_path) - 1) }
+            socketPath.withCString { strncpy(ptr, $0, 103) }
         }
         let bindResult = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard bindResult == 0 else { close(fd); throw POSIXError(errno) }
+        guard bindResult == 0 else { close(fd); throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: socketPath)
-        guard listen(fd, 32) == 0 else { close(fd); throw POSIXError(errno) }
+        guard listen(fd, 32) == 0 else { close(fd); throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
         listenFD = fd
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [weak self] in self?.acceptConnections() }
@@ -68,12 +69,15 @@ public final class ControlServer {
         repeat {
             let client = accept(listenFD, nil, nil)
             if client < 0 { break }
-            queue.async { [weak self] in self?.serve(clientFD: client) }
+            DispatchQueue.global(qos: .utility).async { [weak self] in self?.serve(clientFD: client) }
         } while true
     }
 
     private func serve(clientFD: Int32) {
         defer { close(clientFD) }
+        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var received = Data()
         var chunk = [UInt8](repeating: 0, count: 2048)
         let deadline = DispatchTime.now() + .seconds(5)
@@ -92,11 +96,10 @@ public final class ControlServer {
         } else {
             response = .failure(requestId: nil, error: .init(code: "INVALID_REQUEST", message: "请求协议不正确。"))
         }
-        if let data = try? JSONEncoder().encode(response) {
-            var payload = data
-            payload.append(0x0A)
-            _ = payload.withUnsafeBytes { write(clientFD, $0.baseAddress, $0.count) }
-        }
+        let data = ControlJSON.encodeResponse(response)
+        var payload = data
+        payload.append(0x0A)
+        _ = payload.withUnsafeBytes { write(clientFD, $0.baseAddress, $0.count) }
     }
 
     private func process(line: Data) -> ControlResponse {
@@ -105,7 +108,9 @@ public final class ControlServer {
         do {
             let request = try decoder.decode(ControlRequest.self, from: line)
             requestId = request.requestId
-            let result = try dispatcher.handle(request: request, authToken: request.auth, expectedToken: token)
+            let result: [String: AnyCodable] = try DispatchQueue.main.sync {
+                try dispatcher.handle(request: request, authToken: request.auth, expectedToken: token)
+            }
             return .success(requestId: request.requestId, result: result)
         } catch let error as ControlError {
             return .failure(requestId: requestId, error: .init(code: error.code.rawValue, message: error.message))
@@ -136,6 +141,7 @@ public enum ControlClient {
         guard FileManager.default.fileExists(atPath: paths.controlSocket.path) else {
             throw NSError(domain: "NativeCompare", code: Int(EHOSTDOWN), userInfo: [NSLocalizedDescriptionKey: "控制接口未运行"])
         }
+        try ControlEndpointValidator.validateClientAccess(paths: paths)
         let marker = try JSONSerialization.jsonObject(with: Data(contentsOf: paths.controlMarker)) as? [String: Any]
         let token = marker?["token"] as? String
         let requestId = UUID().uuidString
@@ -146,11 +152,14 @@ public enum ControlClient {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         defer { close(fd) }
+        var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let path = paths.controlSocket.path
         _ = withUnsafeMutablePointer(to: &addr.sun_path.0) { ptr in
-            path.withCString { strncpy(ptr, $0, MemoryLayout.size(ofValue: addr.sun_path) - 1) }
+            path.withCString { strncpy(ptr, $0, 103) }
         }
         let connectResult = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {

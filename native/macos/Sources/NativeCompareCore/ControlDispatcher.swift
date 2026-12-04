@@ -42,6 +42,7 @@ public struct AnyCodable: Encodable {
         case let v as Double: try container.encode(v)
         case let v as [String: Any]: try container.encode(v.mapValues { AnyCodable($0) })
         case let v as [Any]: try container.encode(v.map { AnyCodable($0) })
+        case is NSNull: try container.encodeNil()
         default:
             try container.encode(String(describing: value))
         }
@@ -65,6 +66,8 @@ public final class ControlDispatcher {
     private let version: String
     private weak var browser: BrowserControlState?
     public var isBusy: () -> Bool = { false }
+    /// Runs browser mutations on the AppKit main thread and returns post-mutation snapshot.
+    public var performOnBrowser: ((@escaping () throws -> [String: AnyCodable]) throws -> [String: AnyCodable]) = { try $0() }
 
     public init(store: AccountStore, config: SharedConfig, version: String, browser: BrowserControlState) {
         self.store = store
@@ -97,27 +100,35 @@ public final class ControlDispatcher {
         case "switch":
             guard let account = request.account else { throw ControlError(code: .invalidRequest, message: "请求协议不正确。") }
             let resolved = try resolveAccount(account)
-            try ensureActive(resolved)
-            browser?.select(accountId: resolved.id)
-            return browser?.snapshot(version: version) ?? [:]
+            return try performOnBrowser {
+                try self.ensureActive(resolved)
+                self.browser?.select(accountId: resolved.id)
+                return self.browser?.snapshot(version: self.version) ?? [:]
+            }
         case "open":
             guard let url = request.url else { throw ControlError(code: .invalidRequest, message: "请求协议不正确。") }
             let resolved = try resolveAccount(request.account)
-            try ensureActive(resolved)
             let platform = resolved.platform ?? "coze"
             let homes = config.platforms.mapValues(\.home)
             let normalized = try URLPolicy.accountPageURL(url, platform: platform, homeByPlatform: homes)
-            let effect = browser?.openPage(accountId: resolved.id, url: normalized) ?? [:]
-            var snap = browser?.snapshot(version: version) ?? [:]
-            for (k, v) in effect { snap[k] = v }
-            return snap
+            return try performOnBrowser {
+                try self.ensureActive(resolved)
+                let effect = self.browser?.openPage(accountId: resolved.id, url: normalized) ?? [:]
+                var snap = self.browser?.snapshot(version: self.version) ?? [:]
+                for (k, v) in effect { snap[k] = v }
+                return snap
+            }
         case "open-all":
-            browser?.openAll()
-            return browser?.snapshot(version: version) ?? [:]
+            return try performOnBrowser {
+                self.browser?.openAll()
+                return self.browser?.snapshot(version: self.version) ?? [:]
+            }
         case "sidebar":
             guard let collapsed = request.collapsed else { throw ControlError(code: .invalidRequest, message: "collapsed必须是布尔值。") }
-            browser?.setSidebarCollapsed(collapsed)
-            return browser?.snapshot(version: version) ?? [:]
+            return try performOnBrowser {
+                self.browser?.setSidebarCollapsed(collapsed)
+                return self.browser?.snapshot(version: self.version) ?? [:]
+            }
         default:
             return browser?.snapshot(version: version) ?? [:]
         }

@@ -67,8 +67,8 @@ public enum CandidateRootGuard {
         if candidateRoot.standardizedFileURL == electronDefault.standardizedFileURL {
             throw NSError(domain: "NativeCompare", code: 10, userInfo: [NSLocalizedDescriptionKey: "不能使用 Electron 默认资料目录。"])
         }
-        let resolved = try fm.resolvingSymlinksInPath(candidateRoot.path)
-        let electronResolved = try fm.resolvingSymlinksInPath(electronDefault.path)
+        let resolved = candidateRoot.resolvingSymlinksInPath().path
+        let electronResolved = electronDefault.resolvingSymlinksInPath().path
         if resolved == electronResolved {
             throw NSError(domain: "NativeCompare", code: 11, userInfo: [NSLocalizedDescriptionKey: "资料目录不能指向 Electron 目录。"])
         }

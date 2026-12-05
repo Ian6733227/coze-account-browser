@@ -290,18 +290,27 @@ final class AppRuntime: BrowserControlState {
         // Clear the contents of this identified profile even while WebKit retains it.
         let dataStore = WKWebsiteDataStore(forIdentifier: id)
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        dataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {
-            dataStore.httpCookieStore.getAllCookies { cookies in
-                dataStore.fetchDataRecords(ofTypes: types) { records in
-                    if cookies.isEmpty && records.isEmpty {
-                        completion(.success(()))
-                    } else {
-                        completion(.failure(NSError(domain: "NativeCompare.AccountData", code: 1,
-                            userInfo: [NSLocalizedDescriptionKey: "该账号仍有网页资料，清除未完成。"])))
+        func clear(remainingPasses: Int) {
+            dataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {
+                dataStore.httpCookieStore.getAllCookies { cookies in
+                    dataStore.fetchDataRecords(ofTypes: types) { records in
+                        if cookies.isEmpty && records.isEmpty {
+                            completion(.success(()))
+                        } else if remainingPasses > 1 {
+                            // A closing page may finish a write after the first clear.
+                            // Recheck this same detached store after the completed operation.
+                            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) {
+                                clear(remainingPasses: remainingPasses - 1)
+                            }
+                        } else {
+                            completion(.failure(NSError(domain: "NativeCompare.AccountData", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "该账号仍有网页资料，清除未完成。"])))
+                        }
                     }
                 }
             }
         }
+        clear(remainingPasses: 3)
     }
 
     func syncProfile(for accountId: UUID, automatic: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {

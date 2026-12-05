@@ -19,6 +19,7 @@ function Run([string]$exe, [string[]]$words) {
   $info.UseShellExecute = $false
   $info.RedirectStandardError = $true
   $info.RedirectStandardOutput = $true
+  $info.StandardErrorEncoding = [System.Text.Encoding]::UTF8
   foreach ($w in $words) { $info.ArgumentList.Add($w) }
   $p = [Diagnostics.Process]::Start($info)
   $stderr = $p.StandardError.ReadToEndAsync()
@@ -76,7 +77,11 @@ foreach ($rollback in @($false,$true)) {
   $actual = (Get-Content (Join-Path $target 'app-identity.json') -Raw | ConvertFrom-Json).version
   $result = Get-Content $plan.result -Raw | ConvertFrom-Json
   $dataKept = (Get-Content (Join-Path $work 'persistence.txt') -Raw) -eq $nonce
-  if (!(Test-Path (Join-Path $work 'native-window-ready.marker'))) { throw 'Readiness must come from the initialized WinForms window' }
+  if (!(Test-Path (Join-Path $work 'native-window-ready.marker'))) {
+    $startupError = Join-Path $work 'startup-error.json'
+    $detail = if (Test-Path $startupError) { Get-Content $startupError -Raw } else { $result | ConvertTo-Json -Compress }
+    throw "Updated WinForms window did not report readiness: $detail"
+  }
   $unreadyStopped = $null
   if ($rollback) {
     if ($exitCode -ne 2 -or $result.phase -ne 'rolled_back' -or $actual -ne '0.1.0' -or !$dataKept -or (Get-Content (Join-Path $work 'rollback-launch.txt') -Raw) -ne '0.1.0') { throw 'Rollback or old version restart failed' }

@@ -167,6 +167,7 @@ internal static class UpdateHelperEntry
         if (!original.SequenceEqual(extracted) ||
             original.Any(path => FileDigest(Path.Combine(plan.Incoming, path)) != FileDigest(Path.Combine(staged, path))))
             throw new InvalidOperationException("解包文件不匹配");
+        PrivatePath.SecureFile(Path.Combine(staged, "app-identity.json"));
         AtomicWrite.WriteText(Path.Combine(root, "download-proof.json"),
             JsonSerializer.Serialize(new { sha256 = digest, staged, wrongBytesRejected = true }));
     }

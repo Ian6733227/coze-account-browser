@@ -21,7 +21,13 @@ internal static class Program
         {
             if (args.Length != 2 || args[0] != "--qa-new-app-ready") { Environment.ExitCode = 2; return; }
             try { qaUpdate = UpdateHelperEntry.ReadWindowPlan(args[1]); }
-            catch (Exception error) { Console.Error.WriteLine(error.Message); Environment.ExitCode = 1; return; }
+            catch (Exception error)
+            {
+                Console.OutputEncoding = System.Text.Encoding.UTF8;
+                Console.Error.WriteLine($"QA native update startup: {error.Message}");
+                Environment.ExitCode = 1;
+                return;
+            }
         }
         var launch = qaUpdate == null ? LaunchOptions.Parse(args) : LaunchOptions.ForUpdateSmoke(qaUpdate.Root);
         try { BenchLaunchGuard.Validate(launch, args); }

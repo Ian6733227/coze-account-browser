@@ -56,7 +56,7 @@ def exercise_archive_download(work, target):
 
 cases = []
 for fail_ready in (False, True):
-    work = Path(tempfile.mkdtemp(prefix='native-updater-qa-')).resolve()
+    work = Path(tempfile.mkdtemp(prefix='native-updater-qa-', dir=output.parent.resolve())).resolve()
     os.chmod(work, 0o700)
     token = uuid.uuid4().hex
     ident = 'cn.zhijinhua.workbench.nativecompare.qa.' + token
@@ -76,6 +76,8 @@ for fail_ready in (False, True):
     status = json.loads((work / 'result.json').read_text())
     version = plistlib.loads((target / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
     kept = (work / 'persistence.txt').read_text() == token
+    if not (work / 'ready.json').is_file():
+        raise AssertionError(f"Updated AppKit window did not report readiness: {status}")
     ready = json.loads((work / 'ready.json').read_text())
     assert ready['windowReady'] == 'true', 'readiness must come from the initialized AppKit window'
     unready_stopped = None

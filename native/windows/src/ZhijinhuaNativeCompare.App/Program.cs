@@ -23,8 +23,8 @@ internal static class Program
             try { qaUpdate = UpdateHelperEntry.ReadWindowPlan(args[1]); }
             catch (Exception error)
             {
-                Console.OutputEncoding = System.Text.Encoding.UTF8;
-                Console.Error.WriteLine($"QA native update startup: {error.Message}");
+                using var stderr = new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false));
+                stderr.WriteLine($"QA native update startup: {error.Message}");
                 Environment.ExitCode = 1;
                 return;
             }

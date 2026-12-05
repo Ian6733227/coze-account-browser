@@ -60,7 +60,7 @@ foreach ($rollback in @($false,$true)) {
     target=$target; incoming=$incoming; backup=$backup; quarantineRoot=$quarantine
     helperPath=(Join-Path $helper $binary); readyMarker=(Join-Path $work 'update-ready.json'); lockPath=(Join-Path $work 'update.lock')
     candidateDataRoot=$work; oldVersion='0.1.0'; version='0.1.1'; appId=$meta.appId
-    pid=0; shutdownStartedAt=0; shutdown=(Join-Path $work 'shutdown-receipt.json'); nonce=$nonce
+    pid=0; shutdownStartedAt=0; shutdown=(Join-Path $work 'update-shutdown-receipt.json'); nonce=$nonce
     result=(Join-Path $work 'helper-result.json'); qaFixture=$true
   }
   $planPath = Join-Path $work 'plan.json'
@@ -73,7 +73,13 @@ foreach ($rollback in @($false,$true)) {
   Write-Owned $planPath ($plan | ConvertTo-Json -Compress)
   $old = Run (Join-Path $target $binary) @('--qa-old-app-shutdown', $planPath)
   if ($old -ne 0) { throw "Old QA executable failed $old" }
-  $exitCode = Run $plan.helperPath @('--update-helper', $planPath)
+  $until = [DateTime]::UtcNow.AddSeconds(45)
+  while (!(Test-Path $plan.result) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100 }
+  $confirmed = Get-Content $planPath -Raw | ConvertFrom-Json
+  $shutdown = Get-Content $plan.shutdown -Raw | ConvertFrom-Json
+  if ($shutdown.nonce -ne $nonce -or $shutdown.pid -le 0 -or $shutdown.pid -ne $confirmed.pid -or $confirmed.incoming -ne $download.staged) {
+    throw 'The confirmed old-window exit did not bind the downloaded package and shutdown receipt'
+  }
   $actual = (Get-Content (Join-Path $target 'app-identity.json') -Raw | ConvertFrom-Json).version
   $result = Get-Content $plan.result -Raw | ConvertFrom-Json
   $dataKept = (Get-Content (Join-Path $work 'persistence.txt') -Raw) -eq $nonce
@@ -84,15 +90,15 @@ foreach ($rollback in @($false,$true)) {
   }
   $unreadyStopped = $null
   if ($rollback) {
-    if ($exitCode -ne 2 -or $result.phase -ne 'rolled_back' -or $actual -ne '0.1.0' -or !$dataKept -or (Get-Content (Join-Path $work 'rollback-launch.txt') -Raw) -ne '0.1.0') { throw 'Rollback or old version restart failed' }
+    if ($result.phase -ne 'rolled_back' -or $actual -ne '0.1.0' -or !$dataKept -or (Get-Content (Join-Path $work 'rollback-launch.txt') -Raw) -ne '0.1.0') { throw 'Rollback or old version restart failed' }
     if ($result.rollback -notlike 'ready nonce*') { throw 'Rollback did not reject the mismatched readiness proof' }
     $unreadyPid = [int](Get-Content (Join-Path $work 'unready-child.pid') -Raw)
     $unreadyStopped = $null -eq (Get-Process -Id $unreadyPid -ErrorAction SilentlyContinue)
     if (!$unreadyStopped) { throw 'Unready child still running after rollback' }
   } else {
-    if ($exitCode -ne 0 -or $result.phase -ne 'installed' -or $actual -ne '0.1.1' -or !$dataKept -or !(Test-Path $backup)) { throw 'Detached install or persistence verification failed' }
+    if ($result.phase -ne 'installed' -or $actual -ne '0.1.1' -or !$dataKept -or !(Test-Path $backup)) { throw 'Detached install or persistence verification failed' }
     if ((Get-Content $plan.readyMarker -Raw | ConvertFrom-Json).nonce -ne $nonce) { throw 'New process did not publish matching ready' }
   }
-  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; exitCode=$exitCode; persisted=$dataKept; download=$download; windowReady=$true; unreadyChildStopped=$unreadyStopped }
+  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; persisted=$dataKept; download=$download; windowReady=$true; menuConfirmed=$true; shutdownReceiptBound=$true; unreadyChildStopped=$unreadyStopped }
 }
-@{ cases=$results; scope='Separate executable helper with QA bundles and synthetic data. No live feed or GUI session upgrade.' } | ConvertTo-Json -Depth 8 | Set-Content $Output
+@{ cases=$results; scope='Isolated signed packages. The visible old window enters the update menu, cancels then confirms through its modal dialog, saves with normal quit, and launches the separate helper.' } | ConvertTo-Json -Depth 8 | Set-Content $Output

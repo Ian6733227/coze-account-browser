@@ -24,7 +24,8 @@ public enum ShutdownReceiptWriter {
         paths: DataPaths,
         nonce: String,
         pid: Int32? = nil,
-        startedAt: TimeInterval? = nil
+        startedAt: TimeInterval? = nil,
+        updating: Bool = false
     ) throws {
         let owner = String(getuid())
         let receipt = ShutdownReceipt(
@@ -35,7 +36,7 @@ public enum ShutdownReceiptWriter {
             owner: owner,
             startedAt: startedAt
         )
-        let url = paths.root.appendingPathComponent("shutdown-receipt.json")
+        let url = paths.root.appendingPathComponent(updating ? "update-shutdown-receipt.json" : "shutdown-receipt.json")
         let data = try JSONEncoder().encode(receipt)
         try AtomicFileWriter.write(data + Data("\n".utf8), to: url)
     }

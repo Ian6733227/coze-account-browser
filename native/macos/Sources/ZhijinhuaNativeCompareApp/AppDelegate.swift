@@ -12,8 +12,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var selfTestRunner: SelfTestRunner?
     private var testExitCode: Int32?
     private let qaUpdate: QAUpdateProcess.WindowReadiness?
+    private let qaRestart: QAUpdateProcess.RestartFixture?
+    private var approvedRestart: QAUpdateProcess.RestartFixture?
 
-    init(qaUpdate: QAUpdateProcess.WindowReadiness? = nil) { self.qaUpdate = qaUpdate }
+    init(qaUpdate: QAUpdateProcess.WindowReadiness? = nil, qaRestart: QAUpdateProcess.RestartFixture? = nil) {
+        self.qaUpdate = qaUpdate
+        self.qaRestart = qaRestart
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -33,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     throw NSError(domain: "NativeQA", code: 1, userInfo: [NSLocalizedDescriptionKey: "自检必须使用独立测试包和指定的新资料目录"])
                 }
             }
-            let root = qaUpdate?.root ?? launch.dataRoot ?? DataPaths.defaultRoot(identity: config.identity)
+            let root = qaUpdate?.root ?? qaRestart?.root ?? launch.dataRoot ?? DataPaths.defaultRoot(identity: config.identity)
             let paths = try DataPaths(root: root, identity: config.identity)
             try paths.ensureRoot()
             instanceLock = SingleInstanceLock(url: paths.lockFile)
@@ -46,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if benchLaunch.mode {
                 try BenchDriver.seedAccounts(store: store, wanted: benchLaunch.accounts)
             }
-            let synthetic = launch.synthetic || launch.selfTest || benchLaunch.mode || qaUpdate != nil
+            let synthetic = launch.synthetic || launch.selfTest || benchLaunch.mode || qaUpdate != nil || qaRestart != nil
             let externalFixture: URL? = benchLaunch.mode ? benchLaunch.url : (launch.selfTest ? launch.fixtureOrigin : nil)
             let runtime = try AppRuntime(
                 paths: paths,
@@ -77,6 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             if let qaUpdate {
                 markUpdatedWindowReady(qaUpdate, runtime: runtime)
+            } else if let qaRestart, let controller = windowController {
+                exerciseUpdateMenu(qaRestart, controller: controller, runtime: runtime)
             } else if benchLaunch.mode, let output = benchLaunch.output {
                 let driver = try BenchDriver(runtime: runtime, output: output, accountCount: benchLaunch.accounts, fixtureBase: benchLaunch.url!)
                 driver.run { [weak self] code in
@@ -98,6 +105,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func exerciseUpdateMenu(_ fixture: QAUpdateProcess.RestartFixture, controller: MainWindowController, runtime: AppRuntime) {
+        controller.offerUpdateRestart(version: fixture.plan.version) { [weak self] in
+            self?.approvedRestart = fixture
+        }
+        Task { @MainActor in
+            do {
+                let accounts = runtime.store.orderedAccounts()
+                guard accounts.count > 1 else { throw UpdateError.manifestRejected("合成更新测试账号不足") }
+                let selected = accounts[1].id
+                runtime.select(accountId: selected)
+                let limit = ProcessInfo.processInfo.systemUptime + 20
+                while ProcessInfo.processInfo.systemUptime < limit {
+                    if let web = runtime.sessionById(selected)?.currentWebView(), !web.isLoading,
+                       (try? await web.evaluateJavaScript("Boolean(window.__NATIVE_FIXTURE__)")) as? Bool == true { break }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard ProcessInfo.processInfo.systemUptime < limit else { throw UpdateError.manifestRejected("旧窗口测试网页未就绪") }
+                let cancelled = await controller.exerciseUpdateRestart(approve: false) == false
+                guard cancelled, approvedRestart == nil, !FileManager.default.fileExists(atPath: fixture.planFile.path),
+                      !FileManager.default.fileExists(atPath: fixture.plan.shutdown) else {
+                    throw UpdateError.manifestRejected("取消后不应提交更新计划")
+                }
+                try AtomicFileWriter.write(Data(selected.uuidString.utf8), to: fixture.root.appendingPathComponent("menu-selection.txt"))
+                guard await controller.exerciseUpdateRestart(approve: true), approvedRestart != nil else {
+                    throw UpdateError.manifestRejected("合成更新确认按钮没有触发安装")
+                }
+            } catch { presentAlert(error.localizedDescription) }
+            NSApp.terminate(nil)
+        }
+    }
+
     private func markUpdatedWindowReady(_ update: QAUpdateProcess.WindowReadiness, runtime: AppRuntime) {
         Task { @MainActor in
             do {
@@ -115,6 +153,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try await Task.sleep(nanoseconds: 100_000_000)
                 }
                 guard ready else { throw UpdateError.manifestRejected("合成更新后窗口未就绪") }
+                let oldSelection = try String(contentsOf: update.root.appendingPathComponent("menu-selection.txt"), encoding: .utf8)
+                guard runtime.selectedAccountId?.uuidString == oldSelection,
+                      runtime.store.ui.webResume.contains(where: { $0.accountId == runtime.selectedAccountId && !$0.tabs.isEmpty }) else {
+                    throw UpdateError.manifestRejected("更新后未恢复旧窗口选中的账号与网页状态")
+                }
                 try update.record()
                 let result = update.root.appendingPathComponent("result.json")
                 while !FileManager.default.fileExists(atPath: result.path), ProcessInfo.processInfo.systemUptime < limit + 15 {
@@ -129,11 +172,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         do {
             if let runtime, let nonce = shutdownNonce {
-                try runtime.prepareQuit(nonce: nonce)
+                try runtime.prepareQuit(nonce: nonce) {
+                    if let approvedRestart { try approvedRestart.launchAfterSaving(paths: runtime.paths) }
+                }
             }
         } catch {
             presentAlert("退出保存未完成：\(error.localizedDescription)")
-            return .terminateCancel
+            return qaRestart == nil ? .terminateCancel : .terminateNow
         }
         controlServer?.stop()
         instanceLock?.release()
@@ -150,7 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func presentAlert(_ message: String) {
-        if LaunchConfiguration.shared.synthetic || LaunchConfiguration.shared.selfTest || qaUpdate != nil {
+        if LaunchConfiguration.shared.synthetic || LaunchConfiguration.shared.selfTest || qaUpdate != nil || qaRestart != nil {
             testExitCode = 1
             fputs("NATIVE_SYNTHETIC_ERROR: \(message)\n", stderr)
             return

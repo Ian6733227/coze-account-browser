@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 app, output = map(Path, sys.argv[1:])
@@ -70,10 +71,14 @@ for fail_ready in (False, True):
 
     target = work / 'Target.app'
     download = exercise_archive_download(work, target)
-    subprocess.run([str(target / exe), '--qa-update-old', str(work)], timeout=15, check=True)
-    result = subprocess.run([str(work / 'Helper.app' / exe), '--update-helper', str(work / 'plan.json')],
-                            timeout=90, check=False)
+    subprocess.run([str(target / exe), '--qa-update-old', str(work)], timeout=45, check=True)
+    limit = time.monotonic() + 45
+    while not (work / 'result.json').is_file() and time.monotonic() < limit:
+        time.sleep(0.1)
     status = json.loads((work / 'result.json').read_text())
+    plan = json.loads((work / 'plan.json').read_text())
+    shutdown = json.loads((work / 'update-shutdown-receipt.json').read_text())
+    assert shutdown['nonce'] == token and shutdown['pid'] == plan['pid'] and plan['incoming'] == download['staged']
     version = plistlib.loads((target / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
     kept = (work / 'persistence.txt').read_text() == token
     if not (work / 'ready.json').is_file():
@@ -82,7 +87,7 @@ for fail_ready in (False, True):
     assert ready['windowReady'] == 'true', 'readiness must come from the initialized AppKit window'
     unready_stopped = None
     if fail_ready:
-        assert result.returncode == 2 and status['phase'] == 'rolled_back' and version == '0.1.0' and kept
+        assert status['phase'] == 'rolled_back' and version == '0.1.0' and kept
         assert (work / 'rollback-launch.txt').read_text() == version
         assert '就绪回执不匹配' in status['reason']
         try:
@@ -91,9 +96,10 @@ for fail_ready in (False, True):
             unready_stopped = True
         assert unready_stopped is True, 'unready child must exit before accepting the restored app'
     else:
-        assert result.returncode == 0 and status['phase'] == 'installed' and version == '0.1.1' and kept
+        assert status['phase'] == 'installed' and version == '0.1.1' and kept
         assert (work / 'quarantine/Backup.app').is_dir()
         assert ready['nonce'] == token
     cases.append({'root': str(work), 'phase': status['phase'], 'version': version, 'persisted': kept,
-                  'download': download, 'windowReady': True, 'unreadyChildStopped': unready_stopped})
-output.write_text(json.dumps({'cases': cases, 'scope': 'Signed QA app bundles, separate executable helper, synthetic file persistence and relaunch. Live feed and GUI session update are separate.'}, indent=2))
+                  'download': download, 'windowReady': True, 'menuConfirmed': True, 'shutdownReceiptBound': True,
+                  'unreadyChildStopped': unready_stopped})
+output.write_text(json.dumps({'cases': cases, 'scope': 'Isolated signed packages. The visible old window enters the update menu, cancels then confirms through its sheet, saves with normal quit, and launches the separate helper.'}, indent=2))

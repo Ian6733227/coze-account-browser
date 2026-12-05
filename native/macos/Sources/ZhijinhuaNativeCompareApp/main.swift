@@ -9,8 +9,9 @@ if args.count == 3, args[1] == "--qa-stage-update" {
     dispatchMain()
 }
 
-if args.count == 3, ["--qa-update-old", "--qa-update-rollback"].contains(args[1]) {
-    exit(QAUpdateProcess.run(command: args[1], path: args[2]))
+if args.count == 3, args[1] == "--qa-update-rollback" {
+    do { try QAUpdateProcess.proveRollback(path: args[2]); exit(0) }
+    catch { fputs("QA update rollback: \(error.localizedDescription)\n", stderr); exit(1) }
 }
 
 if let plan = LaunchConfiguration.shared.updateHelperPlan {
@@ -38,15 +39,20 @@ if args.contains(where: { $0.hasPrefix("--bench-") }) {
 }
 
 let qaUpdate: QAUpdateProcess.WindowReadiness?
-if args.dropFirst().contains("--qa-update-ready") {
-    guard args.count == 3, args[1] == "--qa-update-ready" else { exit(2) }
-    do { qaUpdate = try QAUpdateProcess.windowReadiness(path: args[2]) }
+let qaRestart: QAUpdateProcess.RestartFixture?
+let qaWindowCommands = ["--qa-update-ready", "--qa-update-old"]
+if args.dropFirst().contains(where: { qaWindowCommands.contains($0) }) {
+    guard args.count == 3, qaWindowCommands.contains(args[1]) else { exit(2) }
+    do {
+        qaUpdate = args[1] == "--qa-update-ready" ? try QAUpdateProcess.windowReadiness(path: args[2]) : nil
+        qaRestart = args[1] == "--qa-update-old" ? try QAUpdateProcess.restartFixture(path: args[2]) : nil
+    }
     catch {
         fputs("QA update startup: \(error.localizedDescription)\n", stderr)
         exit(1)
     }
-} else { qaUpdate = nil }
+} else { qaUpdate = nil; qaRestart = nil }
 let app = NSApplication.shared
-let delegate = AppDelegate(qaUpdate: qaUpdate)
+let delegate = AppDelegate(qaUpdate: qaUpdate, qaRestart: qaRestart)
 app.delegate = delegate
 app.run()

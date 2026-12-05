@@ -255,9 +255,10 @@ final class AppRuntime: BrowserControlState {
         try store.saveWebResume(states)
     }
 
-    func prepareQuit(nonce: String?) throws {
+    func prepareQuit(nonce: String?, beforeClosing: () throws -> Void = {}) throws {
         try persistWebState()
         if let nonce { try ShutdownReceiptWriter.write(paths: paths, nonce: nonce) }
+        try beforeClosing()
         refreshTimer?.invalidate()
         profileTimer?.invalidate()
         for session in sessions.values { session.teardown() }

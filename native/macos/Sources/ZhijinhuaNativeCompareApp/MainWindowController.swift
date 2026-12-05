@@ -19,6 +19,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var helpController: HelpWindowController?
     private var renderingSelection = false
     private var updateCheckInFlight = false
+    private var restartOffer: (version: String, confirm: () -> Void)?
+    private var restartProbe: (approve: Bool, completion: (Bool) -> Void)?
 
     init(runtime: AppRuntime) {
         self.runtime = runtime
@@ -407,6 +409,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         check.target = self
         check.isEnabled = !updateCheckInFlight && !runtime.isBusy
+        if restartOffer != nil {
+            let restart = menu.addItem(withTitle: "安装并重新启动…", action: #selector(confirmUpdateRestart), keyEquivalent: "")
+            restart.target = self
+        }
         menu.addItem(.separator())
         let automatic = menu.addItem(withTitle: "启动时自动检查更新", action: #selector(toggleAutomaticUpdate(_:)), keyEquivalent: "")
         automatic.target = self
@@ -421,6 +427,44 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let sourceItem = menu.addItem(withTitle: "更新来源", action: nil, keyEquivalent: "")
         sourceItem.submenu = sources
         return menu
+    }
+
+    func offerUpdateRestart(version: String, confirm: @escaping () -> Void) {
+        restartOffer = (version, confirm)
+    }
+
+    @objc private func confirmUpdateRestart() {
+        guard let offer = restartOffer, let window, !runtime.isBusy else { return }
+        let alert = NSAlert()
+        alert.messageText = "安装版本 \(offer.version)并重新启动？"
+        alert.informativeText = "工作台会先保存会话，再退出并安装已校验的更新。"
+        let install = alert.addButton(withTitle: "安装并重新启动")
+        let cancel = alert.addButton(withTitle: "稍后")
+        install.keyEquivalent = ""
+        cancel.keyEquivalent = "\r"
+        setBusy(true)
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.setBusy(false)
+            let approved = response == .alertFirstButtonReturn
+            self.restartProbe?.completion(approved)
+            self.restartProbe = nil
+            if approved { offer.confirm() }
+        }
+        if let probe = restartProbe {
+            DispatchQueue.main.async { (probe.approve ? install : cancel).performClick(nil) }
+        }
+    }
+
+    func exerciseUpdateRestart(approve: Bool) async -> Bool {
+        guard runtime.synthetic, let item = buildUpdateMenu().items.first(where: { $0.action == #selector(confirmUpdateRestart) }) else { return false }
+        return await withCheckedContinuation { continuation in
+            restartProbe = (approve, { continuation.resume(returning: $0) })
+            if !NSApp.sendAction(#selector(confirmUpdateRestart), to: self, from: item) {
+                restartProbe = nil
+                continuation.resume(returning: false)
+            }
+        }
     }
 
     @objc private func runManualUpdateCheck() {

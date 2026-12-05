@@ -11,16 +11,22 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args.Length == 2 && args[0] is "--qa-old-app-shutdown" or "--qa-rollback-launch" or "--qa-stage-update")
+        if (args.Length == 2 && args[0] is "--qa-rollback-launch" or "--qa-stage-update")
         {
             Environment.ExitCode = UpdateHelperEntry.RunQa(args[0], args[1]);
             return;
         }
         UpdateHelperEntry.WindowReadiness? qaUpdate = null;
-        if (args.Contains("--qa-new-app-ready", StringComparer.Ordinal))
+        UpdateHelperEntry.RestartFixture? qaRestart = null;
+        var qaCommands = new[] { "--qa-new-app-ready", "--qa-old-app-shutdown" };
+        if (args.Any(qaCommands.Contains))
         {
-            if (args.Length != 2 || args[0] != "--qa-new-app-ready") { Environment.ExitCode = 2; return; }
-            try { qaUpdate = UpdateHelperEntry.ReadWindowPlan(args[1]); }
+            if (args.Length != 2 || !qaCommands.Contains(args[0])) { Environment.ExitCode = 2; return; }
+            try
+            {
+                if (args[0] == "--qa-new-app-ready") qaUpdate = UpdateHelperEntry.ReadWindowPlan(args[1]);
+                else qaRestart = UpdateHelperEntry.ReadRestartFixture(args[1]);
+            }
             catch (Exception error)
             {
                 using var stderr = new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false));
@@ -29,7 +35,8 @@ internal static class Program
                 return;
             }
         }
-        var launch = qaUpdate == null ? LaunchOptions.Parse(args) : LaunchOptions.ForUpdateSmoke(qaUpdate.Root);
+        var fixtureRoot = qaUpdate?.Root ?? qaRestart?.Root;
+        var launch = fixtureRoot == null ? LaunchOptions.Parse(args) : LaunchOptions.ForUpdateSmoke(fixtureRoot);
         try { BenchLaunchGuard.Validate(launch, args); }
         catch (Exception ex) when (args.Any(arg => arg.StartsWith("--bench-", StringComparison.Ordinal)))
         {
@@ -52,7 +59,7 @@ internal static class Program
             {
                 if (launch.DataRoot == null) throw new InvalidOperationException("合成模式必须指定独立测试目录");
                 var marker = Path.Combine(root, "self-test.marker");
-                if (qaUpdate == null && !File.Exists(marker))
+                if (fixtureRoot == null && !File.Exists(marker))
                     throw new InvalidOperationException("自检需要带 self-test.marker 的自有资料目录。");
             }
             if (launch.FixtureOnly)
@@ -88,7 +95,7 @@ internal static class Program
                 File.WriteAllText(Path.Combine(paths.Root, "ownership-manifest.json"),
                     JsonSerializer.Serialize(new { appId = config.Identity.AppId, root, synthetic = launch.Synthetic, phase = launch.SelfTestPhase }));
             }
-            Application.Run(new MainForm(paths, config, store, token, launch, qaUpdate));
+            Application.Run(new MainForm(paths, config, store, token, launch, qaUpdate, qaRestart));
         }
         catch (Exception ex)
         {

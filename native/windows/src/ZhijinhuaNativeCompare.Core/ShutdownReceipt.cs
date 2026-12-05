@@ -17,7 +17,7 @@ public sealed class ShutdownReceipt
 public static class ShutdownReceiptWriter
 {
     /// <summary>GUI hook — existing <c>write(paths, nonce)</c> plus optional update handshake fields.</summary>
-    public static void Write(DataPaths paths, string nonce, long? startedAt = null, string? appId = null)
+    public static void Write(DataPaths paths, string nonce, long? startedAt = null, string? appId = null, bool updating = false)
     {
         var receipt = new ShutdownReceipt
         {
@@ -29,7 +29,7 @@ public static class ShutdownReceiptWriter
             Pid = Environment.ProcessId,
             StartedAt = startedAt ?? new DateTimeOffset(System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime()).ToUnixTimeSeconds()
         };
-        var path = Path.Combine(paths.Root, "shutdown-receipt.json");
+        var path = Path.Combine(paths.Root, updating ? "update-shutdown-receipt.json" : "shutdown-receipt.json");
         AtomicWrite.WriteText(path, JsonSerializer.Serialize(receipt, UpdateJson.Manifest) + "\n");
     }
 }

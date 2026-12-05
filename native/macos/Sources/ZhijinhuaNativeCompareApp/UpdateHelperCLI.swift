@@ -16,7 +16,7 @@ enum UpdateHelperCLI {
             let out = plan.result ?? planURL.deletingLastPathComponent().appendingPathComponent("result.json").path
             var payload: [String: Any] = result
             payload["at"] = Date().timeIntervalSince1970
-            try JSONSerialization.data(withJSONObject: payload).write(to: URL(fileURLWithPath: out))
+            try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: payload), to: URL(fileURLWithPath: out))
             return result["phase"] == "installed" ? 0 : 2
         } catch {
             fputs("\(error.localizedDescription)\n", stderr)

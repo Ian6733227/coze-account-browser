@@ -16,6 +16,9 @@ internal sealed class MainForm : Form
     private readonly IReadOnlyList<(string Id, string Label)> _platformsOrdered;
     private readonly IReadOnlyList<(string Id, string Label)> _themesOrdered;
     private readonly UpdateHelperEntry.WindowReadiness? _qaUpdate;
+    private readonly UpdateHelperEntry.RestartFixture? _qaRestart;
+    private UpdateHelperEntry.RestartFixture? _approvedRestart;
+    private bool? _restartProbeApproval;
     private readonly ImageList _avatarImages = new() { ImageSize = new Size(32, 32) };
     private readonly Dictionary<Guid, AccountWebSession> _sessions = new();
     private readonly Dictionary<string, Guid> _lastSelectedByPlatform = new(StringComparer.Ordinal);
@@ -43,13 +46,14 @@ internal sealed class MainForm : Form
     private readonly FlowLayoutPanel _sideFooter = new() { Dock = DockStyle.Bottom, Height = 30, WrapContents = false };
 
     public MainForm(DataPaths paths, SharedConfig config, AccountStore store, string token, LaunchOptions launch,
-        UpdateHelperEntry.WindowReadiness? qaUpdate = null)
+        UpdateHelperEntry.WindowReadiness? qaUpdate = null, UpdateHelperEntry.RestartFixture? qaRestart = null)
     {
         _paths = paths;
         _config = config;
         _store = store;
         _launch = launch;
         _qaUpdate = qaUpdate;
+        _qaRestart = qaRestart;
         _fileChooser = launch.Synthetic ? new FixtureWebFileChooser(paths.Root) : new NativeWebFileChooser();
         _platformsOrdered = UiCatalog.OrderedPlatforms(config);
         _themesOrdered = UiCatalog.OrderedThemes(config);
@@ -107,6 +111,11 @@ internal sealed class MainForm : Form
             await MarkUpdatedWindowReadyAsync(_qaUpdate);
             return;
         }
+        if (_qaRestart != null)
+        {
+            await ExerciseUpdateMenuAsync(_qaRestart);
+            return;
+        }
         if (_launch.BenchMode && _launch.BenchUrl != null && _launch.BenchOutput != null && _launch.BenchAccounts is int accounts)
         {
             var driver = new BenchDriver(this, _launch.BenchOutput, accounts, new Uri(_launch.BenchUrl));
@@ -137,6 +146,9 @@ internal sealed class MainForm : Form
         var reply = await Task.Run(() => ControlPipeClient.Request(_paths, "status", new(), TimeSpan.FromSeconds(5)));
         if (!session.IsPageReady || !Equals(reply.GetValueOrDefault("ok"), true))
             throw new InvalidOperationException("合成更新后网页或控制服务未就绪");
+        var expected = Guid.Parse(File.ReadAllText(Path.Combine(update.Root, "menu-selection.txt")));
+        if (id != expected || !_store.Ui.WebResume.Any(saved => saved.AccountId == id && saved.Tabs.Count > 0))
+            throw new InvalidOperationException("更新后未恢复旧窗口选中的账号与网页状态");
         update.Record();
         var deadline = DateTime.UtcNow.AddSeconds(20);
         while (!File.Exists(update.Plan.Result) && DateTime.UtcNow < deadline)
@@ -144,6 +156,26 @@ internal sealed class MainForm : Form
         Environment.ExitCode = File.Exists(update.Plan.Result) ? 0 : 1;
         _allowClose = true;
         Close();
+    }
+
+    private async Task ExerciseUpdateMenuAsync(UpdateHelperEntry.RestartFixture fixture)
+    {
+        var account = _store.OrderedAccounts().Skip(1).First();
+        await SelectAccountAsync(account.Id, fromSidebar: false);
+        var session = _sessions[account.Id];
+        await session.WaitForPageReadyAsync(TimeSpan.FromSeconds(20));
+        if (!session.IsPageReady) throw new InvalidOperationException("旧窗口测试网页未就绪");
+        using var menu = BuildUpdateMenu();
+        var restart = menu.DropDownItems["install-and-restart"] as ToolStripMenuItem
+            ?? throw new InvalidOperationException("更新菜单没有安装重启选项");
+        _restartProbeApproval = false;
+        restart.PerformClick();
+        if (_approvedRestart != null || File.Exists(fixture.Plan.Shutdown))
+            throw new InvalidOperationException("取消后不应提交更新计划");
+        AtomicWrite.WriteText(Path.Combine(fixture.Root, "menu-selection.txt"), account.Id.ToString());
+        _restartProbeApproval = true;
+        restart.PerformClick();
+        if (_approvedRestart == null) throw new InvalidOperationException("合成更新确认按钮没有触发安装");
     }
 
     private void BuildLayout()
@@ -1331,8 +1363,23 @@ internal sealed class MainForm : Form
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         if (_allowClose) {
-            try { PersistState(); ShutdownReceiptWriter.Write(_paths, _shutdownNonce); }
-            catch (Exception error) { e.Cancel = true; MessageBox.Show(this, error.Message, "退出保存未完成"); }
+            try
+            {
+                PersistState();
+                ShutdownReceiptWriter.Write(_paths, _shutdownNonce);
+                _approvedRestart?.LaunchAfterSaving(_paths);
+            }
+            catch (Exception error)
+            {
+                e.Cancel = _qaRestart == null;
+                if (_qaRestart == null) MessageBox.Show(this, error.Message, "退出保存未完成");
+                else
+                {
+                    Environment.ExitCode = 1;
+                    AtomicWrite.WriteText(Path.Combine(_paths.Root, "startup-error.json"),
+                        JsonSerializer.Serialize(new { error = error.Message }));
+                }
+            }
             return;
         }
         if (e.CloseReason == CloseReason.UserClosing)
@@ -1359,6 +1406,12 @@ internal sealed class MainForm : Form
         {
             await ScheduleAutomaticUpdateCheckAsync(userInitiated: true);
         }).Enabled = !_updateCheckInFlight;
+        if (_qaRestart is { } pending)
+        {
+            var restart = new ToolStripMenuItem("安装并重新启动…") { Name = "install-and-restart" };
+            restart.Click += (_, _) => ConfirmUpdateRestart(pending);
+            menu.DropDownItems.Add(restart);
+        }
         menu.DropDownItems.Add(new ToolStripSeparator());
         var automatic = new ToolStripMenuItem("启动时自动检查更新") { Checked = prefs.Automatic };
         automatic.Click += (_, _) =>
@@ -1391,6 +1444,36 @@ internal sealed class MainForm : Form
         }
         menu.DropDownItems.Add(source);
         return menu;
+    }
+
+    private void ConfirmUpdateRestart(UpdateHelperEntry.RestartFixture fixture)
+    {
+        if (_busy) return;
+        using var prompt = new Form
+        {
+            Text = $"安装版本 {fixture.Plan.Version}并重新启动？",
+            FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            ShowInTaskbar = false, MinimizeBox = false, MaximizeBox = false, ClientSize = new Size(380, 126)
+        };
+        var message = new Label { Text = "工作台会先保存会话，再退出并安装已校验的更新。", AutoSize = true, Location = new Point(18, 24) };
+        var install = new Button { Text = "安装并重新启动", DialogResult = DialogResult.OK, Size = new Size(116, 30), Location = new Point(144, 76) };
+        var cancel = new Button { Text = "稍后", DialogResult = DialogResult.Cancel, Size = new Size(88, 30), Location = new Point(272, 76) };
+        prompt.Controls.AddRange(new Control[] { message, install, cancel });
+        prompt.AcceptButton = cancel;
+        prompt.CancelButton = cancel;
+        if (_restartProbeApproval is bool approve)
+        {
+            _restartProbeApproval = null;
+            prompt.Shown += (_, _) => prompt.BeginInvoke(new Action(() => (approve ? install : cancel).PerformClick()));
+        }
+        SetBusy(true);
+        DialogResult answer;
+        try { answer = prompt.ShowDialog(this); }
+        finally { SetBusy(false); }
+        if (answer != DialogResult.OK) return;
+        _approvedRestart = fixture;
+        _allowClose = true;
+        Close();
     }
 
     private async Task ScheduleAutomaticUpdateCheckAsync(bool userInitiated)

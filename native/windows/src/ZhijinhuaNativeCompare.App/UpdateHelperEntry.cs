@@ -8,6 +8,50 @@ namespace Zhijinhua.NativeCompare.App;
 
 internal static class UpdateHelperEntry
 {
+    internal sealed record RestartFixture(string Root, string PlanPath, UpdateInstallPlan Plan)
+    {
+        public void LaunchAfterSaving(DataPaths paths)
+        {
+            AtomicWrite.WriteText(PlanPath, JsonSerializer.Serialize(Plan, UpdateJson.Manifest));
+            ShutdownReceiptWriter.Write(paths, Plan.Nonce, Plan.ShutdownStartedAt, updating: true);
+            var info = new ProcessStartInfo(Plan.HelperPath) { UseShellExecute = false, CreateNoWindow = true };
+            info.ArgumentList.Add("--update-helper");
+            info.ArgumentList.Add(PlanPath);
+            using var process = Process.Start(info) ?? throw new InvalidOperationException("无法启动独立更新助手");
+        }
+    }
+
+    internal static RestartFixture ReadRestartFixture(string planPath)
+    {
+        PrivatePath.RequireOwned(planPath);
+        var plan = JsonSerializer.Deserialize<UpdateInstallPlan>(File.ReadAllText(planPath), UpdateJson.Identity)
+            ?? throw new InvalidOperationException("合成更新方案无效");
+        var root = Path.GetFullPath(plan.CandidateDataRoot);
+        var identity = SharedConfig.Load().Identity;
+        UpdatePlanPathGuard.ValidateQaPaths(plan, identity);
+        var target = Path.GetDirectoryName(Environment.ProcessPath)!;
+        var metaPath = Path.Combine(target, "app-identity.json");
+        PrivatePath.RequireOwned(metaPath);
+        var meta = JsonSerializer.Deserialize<AppIdentity>(File.ReadAllText(metaPath), UpdateJson.Identity)!;
+        using var download = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "download-proof.json")));
+        var proof = download.RootElement;
+        if (!plan.QaFixture || plan.AppId != identity.AppId || meta.AppId != identity.AppId ||
+            meta.BundleId != identity.BundleId + ".qa.fixture" || meta.Version != plan.OldVersion ||
+            !string.Equals(target, Path.Combine(root, "target"), StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(plan.Target, target, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetFullPath(planPath), Path.Combine(root, "plan.json"), StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(plan.Shutdown, Path.Combine(root, "update-shutdown-receipt.json"), StringComparison.OrdinalIgnoreCase) ||
+            !proof.GetProperty("wrongBytesRejected").GetBoolean() ||
+            !string.Equals(plan.Incoming, proof.GetProperty("staged").GetString(), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("合成更新只允许从已验证的旧窗口与下载包启动");
+        using var process = Process.GetCurrentProcess();
+        plan.Pid = process.Id;
+        plan.ShutdownStartedAt = new DateTimeOffset(process.StartTime.ToUniversalTime()).ToUnixTimeSeconds();
+        plan.ExpectedFingerprint = UpdateNativeInstaller.FingerprintTargetDirectory(plan.Target);
+        plan.ExpectedIncomingFingerprint = UpdateNativeInstaller.FingerprintTargetDirectory(plan.Incoming);
+        return new RestartFixture(root, planPath, plan);
+    }
+
     internal sealed record WindowReadiness(string Root, UpdateInstallPlan Plan)
     {
         public void Record()
@@ -58,7 +102,7 @@ internal static class UpdateHelperEntry
             else if (!UpdateVerifier.FeedPublished()) throw new InvalidOperationException("原生更新通道尚未启用");
             var result = UpdateNativeInstaller.ExecuteOutsideHelper(plan, identity);
             var outPath = plan.Result ?? Path.Combine(Path.GetDirectoryName(planPath)!, "helper-result.json");
-            File.WriteAllText(outPath, JsonSerializer.Serialize(result, UpdateJson.Manifest));
+            AtomicWrite.WriteText(outPath, JsonSerializer.Serialize(result, UpdateJson.Manifest));
             return result.Phase == "installed" ? 0 : 2;
         }
         catch (Exception ex)
@@ -96,19 +140,6 @@ internal static class UpdateHelperEntry
                 if (metadata.Version != plan.OldVersion) return 2;
                 UpdatePlanPathGuard.ValidateQaPaths(plan, identity);
                 ProveArchiveDownloadAsync(plan, identity, root).GetAwaiter().GetResult();
-                break;
-            case "--qa-old-app-shutdown":
-                if (metadata.Version != plan.OldVersion || plan.Shutdown != Path.Combine(root, "shutdown-receipt.json"))
-                    throw new InvalidOperationException("旧版本或收据路径不匹配");
-                using (var process = Process.GetCurrentProcess()) {
-                    plan.Pid = process.Id;
-                    plan.ShutdownStartedAt = new DateTimeOffset(process.StartTime.ToUniversalTime()).ToUnixTimeSeconds();
-                }
-                UpdatePlanPathGuard.ValidateQaPaths(plan, identity);
-                plan.ExpectedFingerprint = UpdateNativeInstaller.FingerprintTargetDirectory(plan.Target);
-                plan.ExpectedIncomingFingerprint = UpdateNativeInstaller.FingerprintTargetDirectory(plan.Incoming);
-                ShutdownReceiptWriter.Write(new DataPaths(root, identity), plan.Nonce, plan.ShutdownStartedAt);
-                AtomicWrite.WriteText(planPath, JsonSerializer.Serialize(plan, UpdateJson.Manifest));
                 break;
             case "--qa-rollback-launch":
                 if (metadata.Version != plan.OldVersion) return 4;

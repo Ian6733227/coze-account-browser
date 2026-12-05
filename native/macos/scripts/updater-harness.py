@@ -10,9 +10,12 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 app, output = map(Path, sys.argv[1:])
 exe = 'Contents/MacOS/ZhijinhuaNativeCompare'
+fixture_html = (Path(__file__).resolve().parents[1] / 'Sources/ZhijinhuaNativeCompareApp/Resources/fixtures/platform-home.html').read_bytes()
 
 
 def stage(source, target, ident, version):
@@ -24,6 +27,7 @@ def stage(source, target, ident, version):
     path.write_bytes(plistlib.dumps(plist))
     subprocess.run(['/usr/bin/codesign', '--force', '--deep', '--sign', '-', str(target)], check=True)
 
+@contextmanager
 def exercise_archive_download(work, target):
     archive = work / 'download.zip'
     subprocess.run(['/usr/bin/ditto', '-c', '-k', '--norsrc', '--keepParent',
@@ -32,13 +36,18 @@ def exercise_archive_download(work, target):
 
     class PackageHandler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path != '/payload.zip':
+            if self.path == '/payload.zip':
+                mime, payload = 'application/zip', package
+            elif urlsplit(self.path).path == '/fixture/home':
+                mime, payload = 'text/html; charset=utf-8', fixture_html
+            else:
                 self.send_error(404)
                 return
             self.send_response(200)
-            self.send_header('Content-Length', str(len(package)))
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
-            self.wfile.write(package)
+            self.wfile.write(payload)
 
         def log_message(self, *_):
             pass
@@ -49,7 +58,7 @@ def exercise_archive_download(work, target):
         try:
             (work / 'qa-download.marker').write_text(json.dumps({'allowedOrigin': f'http://127.0.0.1:{server.server_port}'}))
             subprocess.run([str(target / exe), '--qa-stage-update', str(work)], timeout=30, check=True)
-            return json.loads((work / 'download-proof.json').read_text())
+            yield json.loads((work / 'download-proof.json').read_text())
         finally:
             server.shutdown()
             thread.join()
@@ -70,11 +79,11 @@ for fail_ready in (False, True):
         stage(app, work / (label + '.app'), ident, version)
 
     target = work / 'Target.app'
-    download = exercise_archive_download(work, target)
-    subprocess.run([str(target / exe), '--qa-update-old', str(work)], timeout=45, check=True)
-    limit = time.monotonic() + 45
-    while not (work / 'result.json').is_file() and time.monotonic() < limit:
-        time.sleep(0.1)
+    with exercise_archive_download(work, target) as download:
+        subprocess.run([str(target / exe), '--qa-update-old', str(work)], timeout=45, check=True)
+        limit = time.monotonic() + 45
+        while not (work / 'result.json').is_file() and time.monotonic() < limit:
+            time.sleep(0.1)
     status = json.loads((work / 'result.json').read_text())
     plan = json.loads((work / 'plan.json').read_text())
     shutdown = json.loads((work / 'update-shutdown-receipt.json').read_text())
@@ -84,7 +93,7 @@ for fail_ready in (False, True):
     if not (work / 'ready.json').is_file():
         raise AssertionError(f"Updated AppKit window did not report readiness: {status}")
     ready = json.loads((work / 'ready.json').read_text())
-    assert ready['windowReady'] == 'true', 'readiness must come from the initialized AppKit window'
+    assert ready['windowReady'] == 'true' and ready['webSessionKept'] == 'true'
     unready_stopped = None
     if fail_ready:
         assert status['phase'] == 'rolled_back' and version == '0.1.0' and kept
@@ -100,6 +109,6 @@ for fail_ready in (False, True):
         assert (work / 'quarantine/Backup.app').is_dir()
         assert ready['nonce'] == token
     cases.append({'root': str(work), 'phase': status['phase'], 'version': version, 'persisted': kept,
-                  'download': download, 'windowReady': True, 'menuConfirmed': True, 'shutdownReceiptBound': True,
+                  'download': download, 'windowReady': True, 'webSessionKept': True, 'menuConfirmed': True, 'shutdownReceiptBound': True,
                   'unreadyChildStopped': unready_stopped})
 output.write_text(json.dumps({'cases': cases, 'scope': 'Isolated signed packages. The visible old window enters the update menu, cancels then confirms through its sheet, saves with normal quit, and launches the separate helper.'}, indent=2))

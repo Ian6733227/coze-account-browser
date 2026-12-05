@@ -151,6 +151,8 @@ internal sealed class MainForm : Form
         var resumed = session.ExportResume();
         if (id != expected || resumed.Tabs.Count != 2 || resumed.ActiveTabId != expectedTab)
             throw new InvalidOperationException("更新后未恢复旧窗口选中的账号与网页状态");
+        if (!await session.VerifyPersistenceProbeAsync(update.Plan.Nonce))
+            throw new InvalidOperationException("更新后未恢复该测试会话的网页资料");
         update.Record();
         var deadline = DateTime.UtcNow.AddSeconds(20);
         while (!File.Exists(update.Plan.Result) && DateTime.UtcNow < deadline)
@@ -169,6 +171,9 @@ internal sealed class MainForm : Form
         await session.WaitForPageReadyAsync(TimeSpan.FromSeconds(20));
         var activeTab = session.ExportResume().ActiveTabId;
         if (!session.IsPageReady || activeTab == null) throw new InvalidOperationException("旧窗口测试网页未就绪");
+        await session.WritePersistenceProbeAsync(fixture.Plan.Nonce);
+        if (!await session.VerifyPersistenceProbeAsync(fixture.Plan.Nonce))
+            throw new InvalidOperationException("旧窗口未保存测试会话的网页资料");
         using var menu = BuildUpdateMenu();
         var restart = menu.DropDownItems["install-and-restart"] as ToolStripMenuItem
             ?? throw new InvalidOperationException("更新菜单没有安装重启选项");

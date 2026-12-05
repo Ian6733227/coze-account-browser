@@ -52,7 +52,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try BenchDriver.seedAccounts(store: store, wanted: benchLaunch.accounts)
             }
             let synthetic = launch.synthetic || launch.selfTest || benchLaunch.mode || qaUpdate != nil || qaRestart != nil
-            let externalFixture: URL? = benchLaunch.mode ? benchLaunch.url : (launch.selfTest ? launch.fixtureOrigin : nil)
+            let externalFixture: URL?
+            if let updateRoot = qaRestart?.root ?? qaUpdate?.root {
+                guard let fixture = UpdateQADownloadContract(markerURL: updateRoot.appendingPathComponent("qa-download.marker")) else {
+                    throw UpdateError.manifestRejected("合成更新网页来源无效")
+                }
+                externalFixture = fixture.allowedOrigin
+            } else {
+                externalFixture = benchLaunch.mode ? benchLaunch.url : (launch.selfTest ? launch.fixtureOrigin : nil)
+            }
             let runtime = try AppRuntime(
                 paths: paths,
                 config: config,
@@ -126,6 +134,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try await Task.sleep(nanoseconds: 100_000_000)
                 }
                 guard ProcessInfo.processInfo.systemUptime < limit else { throw UpdateError.manifestRejected("旧窗口测试网页未就绪") }
+                guard let web = session.currentWebView() else { throw UpdateError.manifestRejected("旧窗口测试副页已关闭") }
+                let value = String(decoding: try JSONEncoder().encode(fixture.plan.nonce), as: UTF8.self)
+                _ = try await web.evaluateJavaScript("""
+                    localStorage.setItem("update-session-proof", \(value));
+                    document.cookie = "update_session=" + encodeURIComponent(\(value)) + ";path=/;max-age=600;SameSite=Lax";
+                    true;
+                    """)
+                guard try await hasUpdateSessionProof(web, nonce: fixture.plan.nonce) else {
+                    throw UpdateError.manifestRejected("旧窗口未保存测试会话的网页资料")
+                }
                 let cancelled = await controller.exerciseUpdateRestart(approve: false) == false
                 guard cancelled, approvedRestart == nil, !FileManager.default.fileExists(atPath: fixture.planFile.path),
                       !FileManager.default.fileExists(atPath: fixture.plan.shutdown) else {
@@ -162,7 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let oldTab = try String(contentsOf: update.root.appendingPathComponent("menu-tab.txt"), encoding: .utf8)
                 guard let selected = runtime.selectedAccountId, selected.uuidString == oldSelection,
                       let session = runtime.sessionById(selected), session.activeTabId == oldTab,
-                      session.exportResume(accountId: selected).tabs.count == 2 else {
+                      session.exportResume(accountId: selected).tabs.count == 2,
+                      let web = session.currentWebView(), try await hasUpdateSessionProof(web, nonce: update.plan.nonce) else {
                     throw UpdateError.manifestRejected("更新后未恢复旧窗口选中的账号与网页状态")
                 }
                 try update.record()
@@ -174,6 +193,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch { presentAlert(error.localizedDescription) }
             NSApp.terminate(nil)
         }
+    }
+
+    private func hasUpdateSessionProof(_ web: WKWebView, nonce: String) async throws -> Bool {
+        let value = String(decoding: try JSONEncoder().encode(nonce), as: UTF8.self)
+        let result = try await web.evaluateJavaScript("""
+            localStorage.getItem("update-session-proof") === \(value) &&
+            document.cookie.split("; ").includes("update_session=" + encodeURIComponent(\(value)))
+            """)
+        return result as? Bool == true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

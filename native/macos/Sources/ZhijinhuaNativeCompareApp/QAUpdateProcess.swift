@@ -17,7 +17,8 @@ enum QAUpdateProcess {
                 try AtomicFileWriter.write(Data(String(pid).utf8), to: root.appendingPathComponent("unready-child.pid"))
             }
             let fields = ["nonce": refuse ? "invalid-test-nonce" : plan.nonce, "version": version,
-                          "bundleId": bundleId, "dataRoot": root.path, "windowReady": "true", "pid": String(pid)]
+                          "bundleId": bundleId, "dataRoot": root.path, "windowReady": "true",
+                          "webSessionKept": "true", "pid": String(pid)]
             try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: fields), to: root.appendingPathComponent("ready.json"))
         }
     }

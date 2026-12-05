@@ -71,10 +71,24 @@ foreach ($rollback in @($false,$true)) {
   if ($download.wrongBytesRejected -ne $true) { throw 'QA did not reject a wrong package digest' }
   $plan.incoming = $download.staged
   Write-Owned $planPath ($plan | ConvertTo-Json -Compress)
-  $old = Run (Join-Path $target $binary) @('--qa-old-app-shutdown', $planPath)
-  if ($old -ne 0) { throw "Old QA executable failed $old" }
-  $until = [DateTime]::UtcNow.AddSeconds(45)
-  while (!(Test-Path $plan.result) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100 }
+  $fixtureInfo = [Diagnostics.ProcessStartInfo]::new((Join-Path $PublishedApp $binary))
+  $fixtureInfo.UseShellExecute = $false
+  foreach ($word in @('--fixture-only', '--data-root', $work)) { $fixtureInfo.ArgumentList.Add($word) }
+  $fixture = [Diagnostics.Process]::Start($fixtureInfo)
+  try {
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    $origin = Join-Path $work 'fixture-base-url.marker'
+    while (!(Test-Path $origin) -and !$fixture.HasExited -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100 }
+    if (!(Test-Path $origin)) { throw 'No isolated update fixture origin' }
+    $old = Run (Join-Path $target $binary) @('--qa-old-app-shutdown', $planPath)
+    if ($old -ne 0) { throw "Old QA executable failed $old" }
+    $until = [DateTime]::UtcNow.AddSeconds(45)
+    while (!(Test-Path $plan.result) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100 }
+  } finally {
+    Write-Owned (Join-Path $work 'fixture-stop.signal') 'stop'
+    if (!$fixture.WaitForExit(15000)) { throw 'Owned update fixture did not exit normally' }
+    $fixture.Dispose()
+  }
   $confirmed = Get-Content $planPath -Raw | ConvertFrom-Json
   $shutdown = Get-Content $plan.shutdown -Raw | ConvertFrom-Json
   if ($shutdown.nonce -ne $nonce -or $shutdown.pid -le 0 -or $shutdown.pid -ne $confirmed.pid -or $confirmed.incoming -ne $download.staged) {
@@ -99,6 +113,6 @@ foreach ($rollback in @($false,$true)) {
     if ($result.phase -ne 'installed' -or $actual -ne '0.1.1' -or !$dataKept -or !(Test-Path $backup)) { throw 'Detached install or persistence verification failed' }
     if ((Get-Content $plan.readyMarker -Raw | ConvertFrom-Json).nonce -ne $nonce) { throw 'New process did not publish matching ready' }
   }
-  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; persisted=$dataKept; download=$download; windowReady=$true; menuConfirmed=$true; shutdownReceiptBound=$true; unreadyChildStopped=$unreadyStopped }
+  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; persisted=$dataKept; download=$download; windowReady=$true; webSessionKept=$true; menuConfirmed=$true; shutdownReceiptBound=$true; unreadyChildStopped=$unreadyStopped }
 }
 @{ cases=$results; scope='Isolated signed packages. The visible old window enters the update menu, cancels then confirms through its modal dialog, saves with normal quit, and launches the separate helper.' } | ConvertTo-Json -Depth 8 | Set-Content $Output

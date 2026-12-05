@@ -364,7 +364,7 @@ internal sealed class MainForm : Form
         _platformFilter.SelectedIndex = UiCatalog.IndexOfPlatform(_platformsOrdered, _store.Ui.PlatformView);
         _sidebar.Items.Clear();
         _avatarImages.Images.Clear();
-        foreach (var account in _store.OrderedAccounts().Where(Visible))
+        foreach (var account in _store.OrderedAccounts().Where(IsAccountVisible))
         {
             var num = _store.AccountNumber(account.Id);
             var img = ResolveAvatarBitmap(account);
@@ -401,7 +401,7 @@ internal sealed class MainForm : Form
         return AvatarImageHelper.PlatformGlyph(account.Platform ?? "coze", 32);
     }
 
-    private bool Visible(AccountRecord a) =>
+    private bool IsAccountVisible(AccountRecord a) =>
         _config.MatchesPlatform(a, _store.Ui.PlatformView) && (!a.Archived || _store.Ui.ShowArchived || a.Id == _selected);
 
     private void LayoutTabs()

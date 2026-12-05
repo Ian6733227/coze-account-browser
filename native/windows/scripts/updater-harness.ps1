@@ -64,27 +64,29 @@ foreach ($rollback in @($false,$true)) {
   }
   $planPath = Join-Path $work 'plan.json'
   Write-Owned $planPath ($plan | ConvertTo-Json -Compress)
-  $download = $null
-  if (!$rollback) {
-    $downloadCode = Run (Join-Path $target $binary) @('--qa-stage-update', $planPath)
-    if ($downloadCode -ne 0) { throw "Signed QA download failed $downloadCode" }
-    $download = Get-Content (Join-Path $work 'download-proof.json') -Raw | ConvertFrom-Json
-    if ($download.wrongBytesRejected -ne $true) { throw 'QA did not reject a wrong package digest' }
-    $plan.incoming = $download.staged
-    Write-Owned $planPath ($plan | ConvertTo-Json -Compress)
-  }
+  $downloadCode = Run (Join-Path $target $binary) @('--qa-stage-update', $planPath)
+  if ($downloadCode -ne 0) { throw "Signed QA download failed $downloadCode" }
+  $download = Get-Content (Join-Path $work 'download-proof.json') -Raw | ConvertFrom-Json
+  if ($download.wrongBytesRejected -ne $true) { throw 'QA did not reject a wrong package digest' }
+  $plan.incoming = $download.staged
+  Write-Owned $planPath ($plan | ConvertTo-Json -Compress)
   $old = Run (Join-Path $target $binary) @('--qa-old-app-shutdown', $planPath)
   if ($old -ne 0) { throw "Old QA executable failed $old" }
   $exitCode = Run $plan.helperPath @('--update-helper', $planPath)
   $actual = (Get-Content (Join-Path $target 'app-identity.json') -Raw | ConvertFrom-Json).version
   $result = Get-Content $plan.result -Raw | ConvertFrom-Json
   $dataKept = (Get-Content (Join-Path $work 'persistence.txt') -Raw) -eq $nonce
+  $unreadyStopped = $null
   if ($rollback) {
     if ($exitCode -ne 2 -or $result.phase -ne 'rolled_back' -or $actual -ne '0.1.0' -or !$dataKept -or (Get-Content (Join-Path $work 'rollback-launch.txt') -Raw) -ne '0.1.0') { throw 'Rollback or old version restart failed' }
+    if ($result.rollback -notlike 'ready nonce*') { throw 'Rollback did not reject the mismatched readiness proof' }
+    $unreadyPid = [int](Get-Content (Join-Path $work 'unready-child.pid') -Raw)
+    $unreadyStopped = $null -eq (Get-Process -Id $unreadyPid -ErrorAction SilentlyContinue)
+    if (!$unreadyStopped) { throw 'Unready child still running after rollback' }
   } else {
     if ($exitCode -ne 0 -or $result.phase -ne 'installed' -or $actual -ne '0.1.1' -or !$dataKept -or !(Test-Path $backup)) { throw 'Detached install or persistence verification failed' }
     if ((Get-Content $plan.readyMarker -Raw | ConvertFrom-Json).nonce -ne $nonce) { throw 'New process did not publish matching ready' }
   }
-  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; exitCode=$exitCode; persisted=$dataKept; download=$download }
+  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; exitCode=$exitCode; persisted=$dataKept; download=$download; unreadyChildStopped=$unreadyStopped }
 }
 @{ cases=$results; scope='Separate executable helper with QA bundles and synthetic data. No live feed or GUI session upgrade.' } | ConvertTo-Json -Depth 8 | Set-Content $Output

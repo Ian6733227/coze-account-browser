@@ -68,19 +68,27 @@ for fail_ready in (False, True):
         stage(app, work / (label + '.app'), ident, version)
 
     target = work / 'Target.app'
-    download = None if fail_ready else exercise_archive_download(work, target)
+    download = exercise_archive_download(work, target)
     subprocess.run([str(target / exe), '--qa-update-old', str(work)], timeout=15, check=True)
     result = subprocess.run([str(work / 'Helper.app' / exe), '--update-helper', str(work / 'plan.json')],
                             timeout=90, check=False)
     status = json.loads((work / 'result.json').read_text())
     version = plistlib.loads((target / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
     kept = (work / 'persistence.txt').read_text() == token
+    unready_stopped = None
     if fail_ready:
         assert result.returncode == 2 and status['phase'] == 'rolled_back' and version == '0.1.0' and kept
         assert (work / 'rollback-launch.txt').read_text() == version
+        assert '就绪回执不匹配' in status['reason']
+        try:
+            os.kill(int((work / 'unready-child.pid').read_text()), 0)
+        except ProcessLookupError:
+            unready_stopped = True
+        assert unready_stopped is True, 'unready child must exit before accepting the restored app'
     else:
         assert result.returncode == 0 and status['phase'] == 'installed' and version == '0.1.1' and kept
         assert (work / 'quarantine/Backup.app').is_dir()
         assert json.loads((work / 'ready.json').read_text())['nonce'] == token
-    cases.append({'root': str(work), 'phase': status['phase'], 'version': version, 'persisted': kept, 'download': download})
+    cases.append({'root': str(work), 'phase': status['phase'], 'version': version, 'persisted': kept,
+                  'download': download, 'unreadyChildStopped': unready_stopped})
 output.write_text(json.dumps({'cases': cases, 'scope': 'Signed QA app bundles, separate executable helper, synthetic file persistence and relaunch. Live feed and GUI session update are separate.'}, indent=2))

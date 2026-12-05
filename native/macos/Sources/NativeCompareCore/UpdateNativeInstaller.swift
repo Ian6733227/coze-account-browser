@@ -225,16 +225,19 @@ public enum UpdateNativeInstaller {
             throw UpdateError.manifestRejected("backup 已存在")
         }
         var moved = false
+        var launched: Process?
         do {
             try FileManager.default.moveItem(at: target, to: backup)
             moved = true
             try FileManager.default.moveItem(at: incoming, to: target)
             try verifyBundle(app: target, expectedVersion: plan.version, expectedBundleId: bundleId)
             let child = try startApp(target: target, args: plan.relaunchArgs ?? ["--data-root", plan.candidateDataRoot!])
+            launched = child
             try waitReady(plan: plan, bundleId: bundleId, child: child)
             return ["phase": "installed", "version": plan.version, "backup": plan.backup]
         } catch {
             guard moved else { throw error }
+            if let launched { try stopUnreadyChild(launched) }
             try rollback(plan: plan, moved: true, quarantine: quarantine)
             if bundleId.contains(".qa.") {
                 let child = try startApp(target: target, args: ["--qa-update-rollback", plan.candidateDataRoot!])
@@ -291,6 +294,17 @@ public enum UpdateNativeInstaller {
             Thread.sleep(forTimeInterval: 0.1)
         }
         throw UpdateError.manifestRejected("新程序就绪超时")
+    }
+
+    private static func stopUnreadyChild(_ child: Process) throws {
+        if child.isRunning { child.terminate() }
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while child.isRunning {
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                throw UpdateError.manifestRejected("新程序未退出。已保留当前程序和回退备份，尚未换回旧版本。")
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
 
     private static func rollback(plan: UpdateInstallPlan, moved: Bool, quarantine: URL) throws {

@@ -84,22 +84,16 @@ enum QAUpdateProcess {
 
             if command == "--qa-update-old" {
                 guard runningVersion == "0.1.0" else { return 1 }
-                let incoming: URL
-                if FileManager.default.fileExists(atPath: root.appendingPathComponent("refuse-ready.marker").path) {
-                    incoming = root.appendingPathComponent("Incoming.app")
-                } else {
-                    let receipt = root.appendingPathComponent("download-proof.json")
-                    let proof = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: receipt))
-                    guard proof["wrongBytesRejected"] == "true", let path = proof["staged"] else {
-                        throw UpdateError.manifestRejected("下载测试收据无效")
-                    }
-                    let staged = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
-                    let expectedRoot = root.appendingPathComponent("DownloadData", isDirectory: true).resolvingSymlinksInPath()
-                    guard staged.pathExtension == "app",
-                          staged.deletingLastPathComponent().deletingLastPathComponent().pathComponents == expectedRoot.pathComponents else {
-                        throw UpdateError.manifestRejected("下载包不在本次隔离测试目录")
-                    }
-                    incoming = staged
+                let receipt = root.appendingPathComponent("download-proof.json")
+                let proof = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: receipt))
+                guard proof["wrongBytesRejected"] == "true", let path = proof["staged"] else {
+                    throw UpdateError.manifestRejected("下载测试收据无效")
+                }
+                let incoming = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+                let expectedRoot = root.appendingPathComponent("DownloadData", isDirectory: true).resolvingSymlinksInPath()
+                guard incoming.pathExtension == "app",
+                      incoming.deletingLastPathComponent().deletingLastPathComponent().pathComponents == expectedRoot.pathComponents else {
+                    throw UpdateError.manifestRejected("下载包不在本次隔离测试目录")
                 }
                 let pid = ProcessInfo.processInfo.processIdentifier
                 let started = Date().timeIntervalSince1970
@@ -124,10 +118,15 @@ enum QAUpdateProcess {
                 let plan = try JSONDecoder().decode(UpdateInstallPlan.self, from: Data(contentsOf: planFile))
                 try UpdateNativeInstaller.verifyQAPlan(plan: plan, root: root, identity: identity)
                 if command == "--qa-update-ready" {
-                    guard runningVersion == plan.version,
-                          !FileManager.default.fileExists(atPath: root.appendingPathComponent("refuse-ready.marker").path) else { return 2 }
-                    let fields = ["nonce": nonce, "version": runningVersion, "bundleId": bundleId, "dataRoot": root.path]
+                    guard runningVersion == plan.version else { return 2 }
+                    let refuse = FileManager.default.fileExists(atPath: root.appendingPathComponent("refuse-ready.marker").path)
+                    if refuse {
+                        let pid = ProcessInfo.processInfo.processIdentifier
+                        try AtomicFileWriter.write(Data(String(pid).utf8), to: root.appendingPathComponent("unready-child.pid"))
+                    }
+                    let fields = ["nonce": refuse ? "invalid-test-nonce" : nonce, "version": runningVersion, "bundleId": bundleId, "dataRoot": root.path]
                     try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: fields), to: readyFile)
+                    if refuse { Thread.sleep(forTimeInterval: 15); return 2 }
                 } else {
                     guard command == "--qa-update-rollback", runningVersion == plan.oldVersion else { return 4 }
                     try AtomicFileWriter.write(Data(runningVersion.utf8), to: root.appendingPathComponent("rollback-launch.txt"))

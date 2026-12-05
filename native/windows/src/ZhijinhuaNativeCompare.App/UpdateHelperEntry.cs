@@ -72,9 +72,13 @@ internal static class UpdateHelperEntry
                 AtomicWrite.WriteText(planPath, JsonSerializer.Serialize(plan, UpdateJson.Manifest));
                 break;
             case "--qa-new-app-ready":
-                if (metadata.Version != plan.Version || File.Exists(Path.Combine(root, "refuse-ready.marker"))) return 2;
+                if (metadata.Version != plan.Version) return 2;
                 if (plan.ReadyMarker != Path.Combine(root, "update-ready.json")) return 3;
-                UpdateReadyMarkerWriter.Write(plan.ReadyMarker, plan.Nonce, metadata.Version, root, identity.AppId);
+                var refuse = File.Exists(Path.Combine(root, "refuse-ready.marker"));
+                if (refuse)
+                    AtomicWrite.WriteText(Path.Combine(root, "unready-child.pid"), Environment.ProcessId.ToString());
+                UpdateReadyMarkerWriter.Write(plan.ReadyMarker, refuse ? "invalid-test-nonce" : plan.Nonce, metadata.Version, root, identity.AppId);
+                if (refuse) { Thread.Sleep(TimeSpan.FromSeconds(15)); return 2; }
                 break;
             case "--qa-rollback-launch":
                 if (metadata.Version != plan.OldVersion) return 4;

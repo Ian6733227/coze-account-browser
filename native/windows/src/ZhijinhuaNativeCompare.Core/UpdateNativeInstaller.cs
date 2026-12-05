@@ -136,6 +136,7 @@ public static class UpdateNativeInstaller
             ValidatePayloadIdentity(plan.Incoming, identity, plan.Version, plan.QaFixture);
             Directory.CreateDirectory(plan.QuarantineRoot);
             var moved = false;
+            Process? relaunchProc = null;
             try
             {
                 if (Directory.Exists(plan.Target))
@@ -148,21 +149,37 @@ public static class UpdateNativeInstaller
                 var info = new ProcessStartInfo(relaunch) { UseShellExecute = false };
                 var args = plan.QaFixture ? new[] { "--qa-new-app-ready", WriteQaNewAppPlan(plan) } : plan.RelaunchArgs?.ToArray() ?? Array.Empty<string>();
                 foreach (var argument in args) info.ArgumentList.Add(argument);
-                using var relaunchProc = Process.Start(info) ?? throw new InvalidOperationException("无法启动新应用");
+                relaunchProc = Process.Start(info) ?? throw new InvalidOperationException("无法启动新应用");
                 WaitForReadyMarker(plan, identity, relaunchProc, TimeSpan.FromSeconds(45));
                 return new UpdateExecuteResult { Phase = "installed", Version = plan.Version, Backup = plan.Backup };
             }
             catch (Exception ex)
             {
+                if (relaunchProc != null) StopUnreadyChild(relaunchProc);
                 var rollback = RollbackAfterFailure(plan, moved, ex.Message);
                 return new UpdateExecuteResult { Phase = "rolled_back", Version = plan.OldVersion, Backup = plan.Backup, Rollback = rollback };
             }
+            finally { relaunchProc?.Dispose(); }
         }
         finally
         {
             lockStream.Close();
             File.Delete(plan.LockPath);
         }
+    }
+
+    private static void StopUnreadyChild(Process child)
+    {
+        try
+        {
+            if (!child.HasExited) child.Kill();
+        }
+        catch (InvalidOperationException) when (child.HasExited)
+        {
+            // The same child exited while the helper was stopping it.
+        }
+        if (!child.WaitForExit(5000))
+            throw new InvalidOperationException("新程序未退出。已保留当前程序和回退备份，尚未换回旧版本。");
     }
 
     private static string RollbackAfterFailure(UpdateInstallPlan plan, bool moved, string reason)

@@ -13,6 +13,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let tabStrip = NSSegmentedControl()
     private let footer = NSStackView()
     private let sidebarToolbar = NSStackView()
+    private let platformChooser = NSPopUpButton()
     private var shield: ModalShieldView?
     private var sidebarWidthConstraint: NSLayoutConstraint!
     private var helpController: HelpWindowController?
@@ -125,7 +126,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         bar.orientation = .vertical
         bar.alignment = .leading
         bar.spacing = 4
-        let platform = NSPopUpButton()
+        let platform = platformChooser
         platform.addItem(withTitle: "全部平台")
         platform.item(at: 0)?.representedObject = "all"
         for (id, def) in runtime.config.platforms.sorted(by: { $0.key < $1.key }) {
@@ -150,10 +151,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func reloadChrome() {
         renderingSelection = true
         defer { renderingSelection = false }
+        if let item = platformChooser.itemArray.first(where: { $0.representedObject as? String == runtime.store.ui.platformView }) {
+            platformChooser.select(item)
+        }
         sidebar.reloadData()
         if let selected = runtime.selectedAccountId, let index = visibleAccounts.firstIndex(where: { $0.id == selected }) {
             sidebar.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-        }
+        } else { sidebar.deselectAll(nil) }
         reloadTabs()
     }
     func layoutWebArea() {
@@ -198,6 +202,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         return true
+    }
+
+    func verifyPlatformSelection() throws -> Bool {
+        guard runtime.synthetic else { return false }
+        let accounts = runtime.store.orderedAccounts().filter { !$0.archived }
+        let previousView = runtime.store.ui.platformView
+        let previousSelection = runtime.selectedAccountId
+        let views = Dictionary(uniqueKeysWithValues: accounts.compactMap { account in
+            runtime.sessionById(account.id)?.currentWebView().map { (account.id, ObjectIdentifier($0)) }
+        })
+        guard views.count == accounts.count else { return false }
+        defer {
+            try? runtime.setPlatformView(previousView)
+            if let previousSelection { runtime.select(accountId: previousSelection) }
+        }
+        for item in platformChooser.itemArray {
+            guard let platform = item.representedObject as? String else { return false }
+            platformChooser.select(item)
+            platformChanged(platformChooser)
+            let expected = accounts.filter { runtime.config.matchesPlatform(account: $0, view: platform) }
+            guard runtime.store.ui.platformView == platform, visibleAccounts.map(\.id) == expected.map(\.id),
+                  let active = runtime.selectedAccountId, expected.contains(where: { $0.id == active }),
+                  sidebar.selectedRow >= 0, visibleAccounts[sidebar.selectedRow].id == active else {
+                return false
+            }
+        }
+        return accounts.allSatisfy { account in
+            runtime.sessionById(account.id)?.currentWebView().map(ObjectIdentifier.init) == views[account.id]
+        }
     }
 
     func applyTheme() {
@@ -255,8 +288,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc private func refreshAll() { runtime.refreshAllOpenPages() }
     @objc private func platformChanged(_ sender: NSPopUpButton) {
         let view = sender.selectedItem?.representedObject as? String ?? "all"
-        do { try runtime.store.setPlatformView(view) } catch { showError(error) }
-        reloadChrome()
+        do { try runtime.setPlatformView(view) }
+        catch { reloadChrome(); showError(error) }
     }
 
     @objc private func themeChanged(_ sender: NSPopUpButton) {

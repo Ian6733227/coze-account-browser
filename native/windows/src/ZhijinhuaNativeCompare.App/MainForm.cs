@@ -17,6 +17,7 @@ internal sealed class MainForm : Form
     private readonly IReadOnlyList<(string Id, string Label)> _themesOrdered;
     private readonly ImageList _avatarImages = new() { ImageSize = new Size(32, 32) };
     private readonly Dictionary<Guid, AccountWebSession> _sessions = new();
+    private readonly Dictionary<string, Guid> _lastSelectedByPlatform = new(StringComparer.Ordinal);
     private readonly IWebFileChooser _fileChooser;
     private CoreWebView2Environment? _environment;
     private Guid? _selected;
@@ -148,7 +149,16 @@ internal sealed class MainForm : Form
             ScheduleRefreshTimer();
         };
         _showHidden.CheckedChanged += (_, _) => { _store.SetShowArchived(_showHidden.Checked); ReloadSidebar(); };
-        _platformFilter.SelectedIndexChanged += (_, _) => { _store.SetPlatformView(CurrentPlatformView()); ReloadSidebar(); };
+        _platformFilter.SelectedIndexChanged += async (_, _) =>
+        {
+            if (_suppressSidebar || _environment == null) return;
+            try { await SetPlatformViewAsync(CurrentPlatformView()); }
+            catch (Exception error)
+            {
+                ReloadSidebar();
+                MessageBox.Show(this, error.Message, "切换平台未完成");
+            }
+        };
         var refreshBtn = new Button { Text = "↻", AccessibleName = "全部刷新", Width = 32, Height = 26, Margin = Padding.Empty };
         refreshBtn.Click += (_, _) => RefreshAllOpen();
         var moreBtn = new Button { Text = "⋯", AccessibleName = "更多", Width = 32, Height = 26, Margin = Padding.Empty };
@@ -213,7 +223,7 @@ internal sealed class MainForm : Form
     {
         if (_launch.SelfTest && _launch.SelfTestPhase <= 1) EnsureSelfTestPlatformMix();
         var startup = _store.StartupSelection();
-        _selected = startup?.accountId ?? _store.OrderedAccounts().FirstOrDefault(a => !a.Archived)?.Id;
+        _selected = startup?.accountId;
         foreach (var account in _store.OrderedAccounts().Where(a => !a.Archived && !_store.IsPaused(a.Id)))
         {
             var session = SessionFor(account);
@@ -280,10 +290,13 @@ internal sealed class MainForm : Form
         return s;
     }
 
-    public async Task SelectAccountAsync(Guid id, bool fromSidebar)
+    public async Task SelectAccountAsync(Guid id, bool fromSidebar, string? requestedPlatform = null)
     {
         var targetAccount = _store.Get(id);
-        await SessionFor(targetAccount).EnsurePrimaryAsync(HomeUrl(targetAccount.Platform ?? "coze", id));
+        var platform = targetAccount.Platform ?? "coze";
+        await SessionFor(targetAccount).EnsurePrimaryAsync(HomeUrl(platform, id));
+        if (requestedPlatform != null && _store.Ui.PlatformView != requestedPlatform) return;
+        if (!_config.MatchesPlatform(targetAccount, _store.Ui.PlatformView)) _store.SetPlatformView(platform);
         if (_store.IsPaused(id))
         {
             _store.SetPaused(id, false);
@@ -292,6 +305,7 @@ internal sealed class MainForm : Form
             await session.EnsurePrimaryAsync(HomeUrl(account.Platform ?? "coze", id));
         }
         _selected = id;
+        _lastSelectedByPlatform[platform] = id;
         foreach (var (aid, session) in _sessions) session.SetSelected(aid == id);
         var current = SessionFor(_store.Get(id));
         _store.SetResume(id, current.ActiveView?.Source?.ToString());
@@ -299,9 +313,30 @@ internal sealed class MainForm : Form
         else LayoutTabs();
     }
 
+    private async Task SetPlatformViewAsync(string view)
+    {
+        _store.SetPlatformView(view);
+        if (_selected is Guid selected && _config.MatchesPlatform(_store.Get(selected), view))
+        {
+            ReloadSidebar();
+            return;
+        }
+        var visible = _store.OrderedAccounts().Where(a => !a.Archived && _config.MatchesPlatform(a, view)).ToList();
+        var next = visible.FirstOrDefault(a => _lastSelectedByPlatform.TryGetValue(view, out var last) && a.Id == last) ?? visible.FirstOrDefault();
+        if (next != null)
+        {
+            await SelectAccountAsync(next.Id, fromSidebar: false, requestedPlatform: view);
+            return;
+        }
+        _selected = null;
+        foreach (var session in _sessions.Values) session.SetSelected(false);
+        ReloadSidebar();
+    }
+
     private void ReloadSidebar()
     {
         _suppressSidebar = true;
+        _platformFilter.SelectedIndex = UiCatalog.IndexOfPlatform(_platformsOrdered, _store.Ui.PlatformView);
         _sidebar.Items.Clear();
         _avatarImages.Images.Clear();
         foreach (var account in _store.OrderedAccounts().Where(Visible))
@@ -1189,6 +1224,35 @@ internal sealed class MainForm : Form
         {
             Size = originalSize;
             SetSidebarCollapsed(originalCollapsed);
+        }
+    }
+
+    internal async Task<bool> VerifyPlatformSelectionAsync()
+    {
+        if (!_launch.Synthetic) return false;
+        var previousView = _store.Ui.PlatformView;
+        var previousSelection = _selected;
+        var accounts = _store.OrderedAccounts().Where(a => !a.Archived).ToList();
+        var views = accounts.ToDictionary(a => a.Id, a => _sessions.GetValueOrDefault(a.Id)?.ActiveView);
+        if (views.Values.Any(view => view == null)) return false;
+        try
+        {
+            foreach (var platform in new[] { "all" }.Concat(_platformsOrdered.Select(p => p.Id)))
+            {
+                await SetPlatformViewAsync(platform);
+                var expected = accounts.Where(a => _config.MatchesPlatform(a, platform)).Select(a => a.Id).ToList();
+                var rows = _sidebar.Items.Cast<ListViewItem>().Select(item => (Guid)item.Tag!);
+                if (!expected.SequenceEqual(rows) || _selected is not Guid active || !expected.Contains(active) ||
+                    CurrentPlatformView() != platform || _sidebar.SelectedItems.Count != 1 ||
+                    !Equals(_sidebar.SelectedItems[0].Tag, active))
+                    return false;
+            }
+            return accounts.All(a => ReferenceEquals(_sessions[a.Id].ActiveView, views[a.Id]));
+        }
+        finally
+        {
+            await SetPlatformViewAsync(previousView);
+            if (previousSelection is Guid id) await SelectAccountAsync(id, fromSidebar: false);
         }
     }
 

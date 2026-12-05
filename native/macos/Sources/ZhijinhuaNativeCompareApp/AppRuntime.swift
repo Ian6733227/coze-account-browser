@@ -16,6 +16,7 @@ final class AppRuntime: BrowserControlState {
     private let fixtureServer: SyntheticFixtureServer?
     let fixtureOrigin: URL?
     private var sessions: [UUID: AccountSession] = [:]
+    private var lastSelectedByPlatform: [String: UUID] = [:]
     private var refreshTimer: Timer?
     private var profileTimer: Timer?
     private var refreshCoalesceWorkItem: DispatchWorkItem?
@@ -60,7 +61,7 @@ final class AppRuntime: BrowserControlState {
 
     func bootstrapAllAccounts() {
         let startup = store.startupSelection()
-        selectedAccountId = startup?.accountId ?? store.orderedAccounts().first(where: { !$0.archived })?.id
+        selectedAccountId = startup?.accountId
         for account in store.orderedAccounts() where !account.archived {
             guard !store.isPaused(account.id) else { continue }
             let session = session(for: account)
@@ -131,20 +132,44 @@ final class AppRuntime: BrowserControlState {
 
     func select(accountId: UUID) {
         guard let account = try? store.get(accountId) else { return }
-        if store.isPaused(accountId) {
-            let home = navigationHome(platform: account.platform ?? "coze", accountId: accountId).absoluteString
-            try? store.setPaused(accountId, paused: false)
-            session(for: account).resume(homeURL: home, platform: account.platform ?? "coze")
+        let platform = account.platform ?? "coze"
+        if !config.matchesPlatform(account: account, view: store.ui.platformView) {
+            do { try store.setPlatformView(platform) }
+            catch { windowController?.showError(error); return }
         }
-        let home = navigationHome(platform: account.platform ?? "coze", accountId: accountId)
-        session(for: account).ensurePrimaryLoaded(url: home.absoluteString, platform: account.platform ?? "coze")
+        if store.isPaused(accountId) {
+            let home = navigationHome(platform: platform, accountId: accountId).absoluteString
+            try? store.setPaused(accountId, paused: false)
+            session(for: account).resume(homeURL: home, platform: platform)
+        }
+        let home = navigationHome(platform: platform, accountId: accountId)
+        session(for: account).ensurePrimaryLoaded(url: home.absoluteString, platform: platform)
         selectedAccountId = accountId
+        lastSelectedByPlatform[platform] = accountId
         for (id, session) in sessions { session.setSelected(id == accountId) }
         if let url = session(for: account).activeURL {
             try? store.setResume(accountId: accountId, url: url.absoluteString)
         }
         windowController?.reloadChrome()
         windowController?.layoutWebArea()
+    }
+
+    func setPlatformView(_ view: String) throws {
+        try store.setPlatformView(view)
+        if let selectedAccountId, let account = try? store.get(selectedAccountId),
+           config.matchesPlatform(account: account, view: view) {
+            windowController?.reloadChrome()
+            return
+        }
+        let visible = store.orderedAccounts().filter { !$0.archived && config.matchesPlatform(account: $0, view: view) }
+        if let next = visible.first(where: { $0.id == lastSelectedByPlatform[view] }) ?? visible.first {
+            select(accountId: next.id)
+        } else {
+            selectedAccountId = nil
+            for session in sessions.values { session.setSelected(false) }
+            windowController?.reloadChrome()
+            windowController?.layoutWebArea()
+        }
     }
 
     func openPage(accountId: UUID, url: String) -> [String: AnyCodable] {

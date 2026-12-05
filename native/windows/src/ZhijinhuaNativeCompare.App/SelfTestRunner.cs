@@ -72,6 +72,8 @@ internal sealed class SelfTestRunner
                 results.Add(new("native_offline_help", chrome.Help, "loaded the packaged file and tutorial control"));
                 results.Add(new("native_sidebar_layout_at_three_widths", _form.VerifyCompactWindowLayout(),
                     "actual WinForms bounds for compact and expanded controls at widths 960, 1100 and 1440"));
+                results.Add(new("native_platform_filter_selects_matching_live_view", await _form.VerifyPlatformSelectionAsync(),
+                    "all platforms and each configured platform select a matching live account without recreating sessions"));
                 var shortcuts = await _form.VerifyWebViewShortcutDispatchAsync();
                 results.Add(new("webview_shortcut_zoom_dispatch", shortcuts.Zoom, "programmatic dispatch onto the selected live WebView2"));
                 results.Add(new("webview_shortcut_navigation_dispatch", shortcuts.Navigation, "selected WebView2 fixture home and history round-trip"));

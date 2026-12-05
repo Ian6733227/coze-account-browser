@@ -177,6 +177,8 @@ import NativeCompareCore
         let original = runtime.store.ui.theme
         record("native_sidebar_layout_at_three_widths", controller.verifySidebarWindowWidths(),
                "AppKit layout bounds for compact and expanded controls at widths 960, 1100 and 1440")
+        record("native_platform_filter_selects_matching_live_view", try controller.verifyPlatformSelection(),
+               "all platforms and each configured platform select a matching live account without recreating sessions")
         guard let dark = runtime.config.themes.first(where: { $0.value.scheme == "dark" })?.key else {
             record("native_dark_theme", false, "dark theme missing")
             return

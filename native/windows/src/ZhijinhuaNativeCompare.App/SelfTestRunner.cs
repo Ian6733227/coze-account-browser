@@ -86,6 +86,8 @@ internal sealed class SelfTestRunner
                     "all open primary fixture documents show a new navigation time origin"));
                 results.Add(new("timed_refresh_open_pages", await _form.VerifyRefreshAllAsync(timed: true),
                     "saved the 15 minute preference and exercised the scheduled callback with a short test interval"));
+                results.Add(new("refresh_background_account_primary_and_extra_tabs", await _form.VerifyBackgroundTabRefreshAsync(),
+                    "both live fixture documents reloaded without selecting the background account"));
                 results.Add(new("attachment_download", await _form.VerifyAttachmentDownloadAsync(),
                     "downloaded attachment bytes match inside the test profile"));
                 var list = await _form.VerifyAccountListOperationsAsync();

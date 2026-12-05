@@ -104,9 +104,51 @@ import NativeCompareCore
             try await exercisePauseAndClear(accounts[0], unaffected: accounts[1])
             try await exerciseRefreshAll(accounts)
             try await exerciseRefreshAll(accounts, timed: true)
+            try await exerciseBackgroundTabRefresh(accounts)
             try await exerciseDownload(accounts[0])
             try await exerciseAccountList(accounts)
         }
+    }
+
+    private func exerciseBackgroundTabRefresh(_ accounts: [AccountRecord]) async throws {
+        let name = "refresh_background_account_primary_and_extra_tabs"
+        let selection = runtime.selectedAccountId
+        guard let account = accounts.first(where: { $0.id != selection }),
+              let session = runtime.sessionById(account.id), let primary = session.currentWebView() else {
+            record(name, false, "a running background account is required")
+            return
+        }
+        let url = runtime.navigationHome(platform: account.platform ?? "coze", accountId: account.id)
+        guard session.openTab(url: url.absoluteString + "&refresh-tab=1"),
+              let extraId = session.activeTabId, let extra = session.currentWebView(), primary !== extra else {
+            record(name, false, "background extra tab did not open")
+            return
+        }
+        defer { session.closeTab(extraId) }
+        func origin(_ web: WKWebView) async -> Double? {
+            guard !web.isLoading, web.url?.host == "127.0.0.1",
+                  (try? await web.evaluateJavaScript("Boolean(window.__NATIVE_FIXTURE__)")) as? Bool == true else { return nil }
+            return (try? await web.evaluateJavaScript("performance.timeOrigin")) as? Double
+        }
+        let loadLimit = ProcessInfo.processInfo.systemUptime + 12
+        while ProcessInfo.processInfo.systemUptime < loadLimit {
+            if let primaryBefore = await origin(primary), let extraBefore = await origin(extra) {
+                runtime.refreshAllOpenPages()
+                let reloadLimit = ProcessInfo.processInfo.systemUptime + 12
+                while ProcessInfo.processInfo.systemUptime < reloadLimit {
+                    if let primaryAfter = await origin(primary), let extraAfter = await origin(extra),
+                       primaryAfter != primaryBefore, extraAfter != extraBefore {
+                        record(name, runtime.selectedAccountId == selection && session.activeTabId == extraId,
+                               "both live fixture documents reloaded without selecting the background account")
+                        return
+                    }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                break
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        record(name, false, "primary or extra fixture document failed to reload")
     }
 
     private func sendDelayedInvalidFrame() async -> Bool {

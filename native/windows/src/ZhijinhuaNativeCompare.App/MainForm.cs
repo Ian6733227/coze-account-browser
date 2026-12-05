@@ -671,6 +671,43 @@ internal sealed class MainForm : Form
         }
     }
 
+    internal async Task<bool> VerifyBackgroundTabRefreshAsync()
+    {
+        if (!_launch.SelfTest) return false;
+        var selection = _selected;
+        var account = _store.OrderedAccounts().FirstOrDefault(a => a.Id != selection && _sessions.GetValueOrDefault(a.Id)?.IsPageReady == true);
+        if (account == null || !_sessions.TryGetValue(account.Id, out var session) || session.ActiveView?.CoreWebView2 is not { } primary)
+            return false;
+        await session.OpenTabAsyncDefer(HomeUrl(account.Platform ?? "coze", account.Id) + "&refresh-tab=1");
+        var extraId = session.ExportResume().ActiveTabId;
+        if (extraId == null || session.ActiveView?.CoreWebView2 is not { } extra || ReferenceEquals(primary, extra)) return false;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            await session.WaitForPageReadyAsync(TimeSpan.FromSeconds(5));
+            if (!session.IsPageReady) return false;
+            async Task<string> OriginAsync(CoreWebView2 view) =>
+                await view.ExecuteScriptAsync("window.__NATIVE_FIXTURE__ ? performance.timeOrigin : null").WaitAsync(deadline.Token);
+            var primaryBefore = await OriginAsync(primary);
+            var extraBefore = await OriginAsync(extra);
+            if (primaryBefore == "null" || extraBefore == "null") return false;
+            RefreshAllOpen();
+            while (true)
+            {
+                if (!session.IsLoading)
+                {
+                    var primaryAfter = await OriginAsync(primary);
+                    var extraAfter = await OriginAsync(extra);
+                    if (primaryAfter != "null" && extraAfter != "null" && primaryAfter != primaryBefore && extraAfter != extraBefore)
+                        return _selected == selection && session.ExportResume().ActiveTabId == extraId;
+                }
+                await Task.Delay(100, deadline.Token);
+            }
+        }
+        catch (OperationCanceledException) { return false; }
+        finally { session.CloseTab(extraId); }
+    }
+
     internal async Task<bool> VerifyAttachmentDownloadAsync()
     {
         if (!_launch.SelfTest || FixtureOrigin == null || _selected == null ||

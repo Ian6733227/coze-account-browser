@@ -84,8 +84,8 @@ enum QAUpdateProcess {
 
             if command == "--qa-update-old" {
                 guard runningVersion == "0.1.0" else { return 1 }
-                let receipt = root.appendingPathComponent("download-proof.json")
-                let proof = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: receipt))
+                let downloadReceipt = root.appendingPathComponent("download-proof.json")
+                let proof = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: downloadReceipt))
                 guard proof["wrongBytesRejected"] == "true", let path = proof["staged"] else {
                     throw UpdateError.manifestRejected("下载测试收据无效")
                 }

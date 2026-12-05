@@ -62,6 +62,7 @@ for fail_ready in (False, True):
     ident = 'cn.zhijinhua.workbench.nativecompare.qa.' + token
     (work / 'OWNED.marker').write_text(token)
     (work / 'persistence.txt').write_text(token)
+    (work / 'ownership-manifest.json').write_text(json.dumps({'dataRoot': str(work), 'bundleId': ident}))
     if fail_ready:
         (work / 'refuse-ready.marker').write_text('test fixture')
     for label, version in [('Target', '0.1.0'), ('Incoming', '0.1.1'), ('Helper', '0.1.0')]:
@@ -75,6 +76,8 @@ for fail_ready in (False, True):
     status = json.loads((work / 'result.json').read_text())
     version = plistlib.loads((target / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
     kept = (work / 'persistence.txt').read_text() == token
+    ready = json.loads((work / 'ready.json').read_text())
+    assert ready['windowReady'] == 'true', 'readiness must come from the initialized AppKit window'
     unready_stopped = None
     if fail_ready:
         assert result.returncode == 2 and status['phase'] == 'rolled_back' and version == '0.1.0' and kept
@@ -88,7 +91,7 @@ for fail_ready in (False, True):
     else:
         assert result.returncode == 0 and status['phase'] == 'installed' and version == '0.1.1' and kept
         assert (work / 'quarantine/Backup.app').is_dir()
-        assert json.loads((work / 'ready.json').read_text())['nonce'] == token
+        assert ready['nonce'] == token
     cases.append({'root': str(work), 'phase': status['phase'], 'version': version, 'persisted': kept,
-                  'download': download, 'unreadyChildStopped': unready_stopped})
+                  'download': download, 'windowReady': True, 'unreadyChildStopped': unready_stopped})
 output.write_text(json.dumps({'cases': cases, 'scope': 'Signed QA app bundles, separate executable helper, synthetic file persistence and relaunch. Live feed and GUI session update are separate.'}, indent=2))

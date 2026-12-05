@@ -11,12 +11,19 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args.Length == 2 && args[0] is "--qa-old-app-shutdown" or "--qa-new-app-ready" or "--qa-rollback-launch" or "--qa-stage-update")
+        if (args.Length == 2 && args[0] is "--qa-old-app-shutdown" or "--qa-rollback-launch" or "--qa-stage-update")
         {
             Environment.ExitCode = UpdateHelperEntry.RunQa(args[0], args[1]);
             return;
         }
-        var launch = LaunchOptions.Parse(args);
+        UpdateHelperEntry.WindowReadiness? qaUpdate = null;
+        if (args.Contains("--qa-new-app-ready", StringComparer.Ordinal))
+        {
+            if (args.Length != 2 || args[0] != "--qa-new-app-ready") { Environment.ExitCode = 2; return; }
+            try { qaUpdate = UpdateHelperEntry.ReadWindowPlan(args[1]); }
+            catch (Exception error) { Console.Error.WriteLine(error.Message); Environment.ExitCode = 1; return; }
+        }
+        var launch = qaUpdate == null ? LaunchOptions.Parse(args) : LaunchOptions.ForUpdateSmoke(qaUpdate.Root);
         try { BenchLaunchGuard.Validate(launch, args); }
         catch (Exception ex) when (args.Any(arg => arg.StartsWith("--bench-", StringComparison.Ordinal)))
         {
@@ -39,7 +46,7 @@ internal static class Program
             {
                 if (launch.DataRoot == null) throw new InvalidOperationException("合成模式必须指定独立测试目录");
                 var marker = Path.Combine(root, "self-test.marker");
-                if (!File.Exists(marker))
+                if (qaUpdate == null && !File.Exists(marker))
                     throw new InvalidOperationException("自检需要带 self-test.marker 的自有资料目录。");
             }
             if (launch.FixtureOnly)
@@ -75,7 +82,7 @@ internal static class Program
                 File.WriteAllText(Path.Combine(paths.Root, "ownership-manifest.json"),
                     JsonSerializer.Serialize(new { appId = config.Identity.AppId, root, synthetic = launch.Synthetic, phase = launch.SelfTestPhase }));
             }
-            Application.Run(new MainForm(paths, config, store, token, launch));
+            Application.Run(new MainForm(paths, config, store, token, launch, qaUpdate));
         }
         catch (Exception ex)
         {

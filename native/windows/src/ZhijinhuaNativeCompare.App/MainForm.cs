@@ -15,6 +15,7 @@ internal sealed class MainForm : Form
     private readonly ControlPipeServer _control;
     private readonly IReadOnlyList<(string Id, string Label)> _platformsOrdered;
     private readonly IReadOnlyList<(string Id, string Label)> _themesOrdered;
+    private readonly UpdateHelperEntry.WindowReadiness? _qaUpdate;
     private readonly ImageList _avatarImages = new() { ImageSize = new Size(32, 32) };
     private readonly Dictionary<Guid, AccountWebSession> _sessions = new();
     private readonly Dictionary<string, Guid> _lastSelectedByPlatform = new(StringComparer.Ordinal);
@@ -41,12 +42,14 @@ internal sealed class MainForm : Form
     private const int SidebarExpandedWidth = 220;
     private readonly FlowLayoutPanel _sideFooter = new() { Dock = DockStyle.Bottom, Height = 30, WrapContents = false };
 
-    public MainForm(DataPaths paths, SharedConfig config, AccountStore store, string token, LaunchOptions launch)
+    public MainForm(DataPaths paths, SharedConfig config, AccountStore store, string token, LaunchOptions launch,
+        UpdateHelperEntry.WindowReadiness? qaUpdate = null)
     {
         _paths = paths;
         _config = config;
         _store = store;
         _launch = launch;
+        _qaUpdate = qaUpdate;
         _fileChooser = launch.Synthetic ? new FixtureWebFileChooser(paths.Root) : new NativeWebFileChooser();
         _platformsOrdered = UiCatalog.OrderedPlatforms(config);
         _themesOrdered = UiCatalog.OrderedThemes(config);
@@ -99,6 +102,11 @@ internal sealed class MainForm : Form
         ApplyTheme();
         ScheduleRefreshTimer();
         StartProfileSyncTimer();
+        if (_qaUpdate != null)
+        {
+            await MarkUpdatedWindowReadyAsync(_qaUpdate);
+            return;
+        }
         if (_launch.BenchMode && _launch.BenchUrl != null && _launch.BenchOutput != null && _launch.BenchAccounts is int accounts)
         {
             var driver = new BenchDriver(this, _launch.BenchOutput, accounts, new Uri(_launch.BenchUrl));
@@ -119,6 +127,23 @@ internal sealed class MainForm : Form
         }
         if (!_launch.BenchMode)
             _ = ScheduleAutomaticUpdateCheckAsync(userInitiated: false);
+    }
+
+    private async Task MarkUpdatedWindowReadyAsync(UpdateHelperEntry.WindowReadiness update)
+    {
+        if (!Visible || _selected is not Guid id || !_sessions.TryGetValue(id, out var session))
+            throw new InvalidOperationException("合成更新后窗口未就绪");
+        await session.WaitForPageReadyAsync(TimeSpan.FromSeconds(20));
+        var reply = await Task.Run(() => ControlPipeClient.Request(_paths, "status", new(), TimeSpan.FromSeconds(5)));
+        if (!session.IsPageReady || !Equals(reply.GetValueOrDefault("ok"), true))
+            throw new InvalidOperationException("合成更新后网页或控制服务未就绪");
+        update.Record();
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (!File.Exists(update.Plan.Result) && DateTime.UtcNow < deadline)
+            await Task.Delay(100);
+        Environment.ExitCode = File.Exists(update.Plan.Result) ? 0 : 1;
+        _allowClose = true;
+        Close();
     }
 
     private void BuildLayout()

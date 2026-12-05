@@ -4,6 +4,41 @@ import NativeCompareCore
 
 /// Runs only from the freshly staged, uniquely named QA application bundles.
 enum QAUpdateProcess {
+    struct WindowReadiness {
+        let root: URL
+        let plan: UpdateInstallPlan
+        let version: String
+        let bundleId: String
+
+        func record() throws {
+            let refuse = FileManager.default.fileExists(atPath: root.appendingPathComponent("refuse-ready.marker").path)
+            let pid = ProcessInfo.processInfo.processIdentifier
+            if refuse {
+                try AtomicFileWriter.write(Data(String(pid).utf8), to: root.appendingPathComponent("unready-child.pid"))
+            }
+            let fields = ["nonce": refuse ? "invalid-test-nonce" : plan.nonce, "version": version,
+                          "bundleId": bundleId, "dataRoot": root.path, "windowReady": "true", "pid": String(pid)]
+            try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: fields), to: root.appendingPathComponent("ready.json"))
+        }
+    }
+
+    static func windowReadiness(path: String) throws -> WindowReadiness {
+        let root = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+        let target = root.appendingPathComponent("Target.app")
+        let info = try AppIdentity.load()
+        let plan = try JSONDecoder().decode(UpdateInstallPlan.self, from: Data(contentsOf: root.appendingPathComponent("plan.json")))
+        let bundle = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        let version = try UpdateNativeInstaller.plistValue(app: bundle, key: "CFBundleShortVersionString")
+        guard bundle.path == target.path, let bundleId = Bundle.main.bundleIdentifier,
+              plan.bundleId == bundleId, plan.appId == info.appId, plan.target == target.path,
+              plan.candidateDataRoot == root.path, plan.readyMarker == root.appendingPathComponent("ready.json").path,
+              plan.result == root.appendingPathComponent("result.json").path, plan.version == version else {
+            throw UpdateError.manifestRejected("合成重启身份与目录不匹配")
+        }
+        try UpdateNativeInstaller.verifyQAPlan(plan: plan, root: root, identity: info)
+        return WindowReadiness(root: root, plan: plan, version: version, bundleId: bundleId)
+    }
+
     static func stageArchive(path: String) async -> Int32 {
         do {
             let root = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
@@ -117,20 +152,8 @@ enum QAUpdateProcess {
             } else {
                 let plan = try JSONDecoder().decode(UpdateInstallPlan.self, from: Data(contentsOf: planFile))
                 try UpdateNativeInstaller.verifyQAPlan(plan: plan, root: root, identity: identity)
-                if command == "--qa-update-ready" {
-                    guard runningVersion == plan.version else { return 2 }
-                    let refuse = FileManager.default.fileExists(atPath: root.appendingPathComponent("refuse-ready.marker").path)
-                    if refuse {
-                        let pid = ProcessInfo.processInfo.processIdentifier
-                        try AtomicFileWriter.write(Data(String(pid).utf8), to: root.appendingPathComponent("unready-child.pid"))
-                    }
-                    let fields = ["nonce": refuse ? "invalid-test-nonce" : nonce, "version": runningVersion, "bundleId": bundleId, "dataRoot": root.path]
-                    try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: fields), to: readyFile)
-                    if refuse { Thread.sleep(forTimeInterval: 15); return 2 }
-                } else {
-                    guard command == "--qa-update-rollback", runningVersion == plan.oldVersion else { return 4 }
-                    try AtomicFileWriter.write(Data(runningVersion.utf8), to: root.appendingPathComponent("rollback-launch.txt"))
-                }
+                guard command == "--qa-update-rollback", runningVersion == plan.oldVersion else { return 4 }
+                try AtomicFileWriter.write(Data(runningVersion.utf8), to: root.appendingPathComponent("rollback-launch.txt"))
             }
             return 0
         } catch {

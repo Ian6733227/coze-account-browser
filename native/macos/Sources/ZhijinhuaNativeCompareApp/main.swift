@@ -9,7 +9,7 @@ if args.count == 3, args[1] == "--qa-stage-update" {
     dispatchMain()
 }
 
-if args.count == 3, ["--qa-update-old", "--qa-update-ready", "--qa-update-rollback"].contains(args[1]) {
+if args.count == 3, ["--qa-update-old", "--qa-update-rollback"].contains(args[1]) {
     exit(QAUpdateProcess.run(command: args[1], path: args[2]))
 }
 
@@ -37,7 +37,16 @@ if args.contains(where: { $0.hasPrefix("--bench-") }) {
     }
 }
 
+let qaUpdate: QAUpdateProcess.WindowReadiness?
+if args.dropFirst().contains("--qa-update-ready") {
+    guard args.count == 3, args[1] == "--qa-update-ready" else { exit(2) }
+    do { qaUpdate = try QAUpdateProcess.windowReadiness(path: args[2]) }
+    catch {
+        fputs("QA update startup: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+} else { qaUpdate = nil }
 let app = NSApplication.shared
-let delegate = AppDelegate()
+let delegate = AppDelegate(qaUpdate: qaUpdate)
 app.delegate = delegate
 app.run()

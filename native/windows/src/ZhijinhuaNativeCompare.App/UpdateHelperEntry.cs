@@ -8,6 +8,45 @@ namespace Zhijinhua.NativeCompare.App;
 
 internal static class UpdateHelperEntry
 {
+    internal sealed record WindowReadiness(string Root, UpdateInstallPlan Plan)
+    {
+        public void Record()
+        {
+            var refuse = File.Exists(Path.Combine(Root, "refuse-ready.marker"));
+            if (refuse)
+                AtomicWrite.WriteText(Path.Combine(Root, "unready-child.pid"), Environment.ProcessId.ToString());
+            AtomicWrite.WriteText(Path.Combine(Root, "native-window-ready.marker"), Environment.ProcessId.ToString());
+            UpdateReadyMarkerWriter.Write(Plan.ReadyMarker, refuse ? "invalid-test-nonce" : Plan.Nonce, Plan.Version, Root, Plan.AppId!);
+        }
+    }
+
+    internal static WindowReadiness ReadWindowPlan(string planPath)
+    {
+        PrivatePath.RequireOwned(planPath);
+        var plan = JsonSerializer.Deserialize<UpdateInstallPlan>(File.ReadAllText(planPath), UpdateJson.Identity)
+            ?? throw new InvalidOperationException("合成更新方案无效");
+        var root = Path.GetFullPath(plan.CandidateDataRoot);
+        var marker = Path.Combine(root, "OWNED.marker");
+        PrivatePath.RequireOwned(root);
+        PrivatePath.RequireOwned(marker);
+        var running = Path.GetDirectoryName(Environment.ProcessPath)!;
+        var metadataPath = Path.Combine(running, "app-identity.json");
+        PrivatePath.RequireOwned(metadataPath);
+        var meta = JsonSerializer.Deserialize<AppIdentity>(File.ReadAllText(metadataPath), UpdateJson.Identity)!;
+        var identity = SharedConfig.Load().Identity;
+        static bool SamePath(string left, string right) =>
+            string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+        if (!plan.QaFixture || !Path.GetFileName(root).StartsWith("native-updater-qa-", StringComparison.Ordinal) ||
+            File.ReadAllText(marker) != plan.Nonce || !SamePath(running, Path.Combine(root, "target")) ||
+            !SamePath(running, plan.Target) || !SamePath(Path.GetFullPath(planPath), Path.Combine(root, "quarantine", "qa-new-app-plan.json")) ||
+            !SamePath(plan.ReadyMarker, Path.Combine(root, "update-ready.json")) ||
+            !SamePath(plan.Result ?? "", Path.Combine(root, "helper-result.json")) ||
+            plan.AppId != identity.AppId || meta.AppId != identity.AppId ||
+            meta.BundleId != identity.BundleId + ".qa.fixture" || meta.Version != plan.Version)
+            throw new InvalidOperationException("合成重启身份与目录不匹配");
+        return new WindowReadiness(root, plan);
+    }
+
     public static int Run(string planPath)
     {
         try
@@ -70,15 +109,6 @@ internal static class UpdateHelperEntry
                 plan.ExpectedIncomingFingerprint = UpdateNativeInstaller.FingerprintTargetDirectory(plan.Incoming);
                 ShutdownReceiptWriter.Write(new DataPaths(root, identity), plan.Nonce, plan.ShutdownStartedAt);
                 AtomicWrite.WriteText(planPath, JsonSerializer.Serialize(plan, UpdateJson.Manifest));
-                break;
-            case "--qa-new-app-ready":
-                if (metadata.Version != plan.Version) return 2;
-                if (plan.ReadyMarker != Path.Combine(root, "update-ready.json")) return 3;
-                var refuse = File.Exists(Path.Combine(root, "refuse-ready.marker"));
-                if (refuse)
-                    AtomicWrite.WriteText(Path.Combine(root, "unready-child.pid"), Environment.ProcessId.ToString());
-                UpdateReadyMarkerWriter.Write(plan.ReadyMarker, refuse ? "invalid-test-nonce" : plan.Nonce, metadata.Version, root, identity.AppId);
-                if (refuse) { Thread.Sleep(TimeSpan.FromSeconds(15)); return 2; }
                 break;
             case "--qa-rollback-launch":
                 if (metadata.Version != plan.OldVersion) return 4;

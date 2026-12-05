@@ -76,6 +76,7 @@ foreach ($rollback in @($false,$true)) {
   $actual = (Get-Content (Join-Path $target 'app-identity.json') -Raw | ConvertFrom-Json).version
   $result = Get-Content $plan.result -Raw | ConvertFrom-Json
   $dataKept = (Get-Content (Join-Path $work 'persistence.txt') -Raw) -eq $nonce
+  if (!(Test-Path (Join-Path $work 'native-window-ready.marker'))) { throw 'Readiness must come from the initialized WinForms window' }
   $unreadyStopped = $null
   if ($rollback) {
     if ($exitCode -ne 2 -or $result.phase -ne 'rolled_back' -or $actual -ne '0.1.0' -or !$dataKept -or (Get-Content (Join-Path $work 'rollback-launch.txt') -Raw) -ne '0.1.0') { throw 'Rollback or old version restart failed' }
@@ -87,6 +88,6 @@ foreach ($rollback in @($false,$true)) {
     if ($exitCode -ne 0 -or $result.phase -ne 'installed' -or $actual -ne '0.1.1' -or !$dataKept -or !(Test-Path $backup)) { throw 'Detached install or persistence verification failed' }
     if ((Get-Content $plan.readyMarker -Raw | ConvertFrom-Json).nonce -ne $nonce) { throw 'New process did not publish matching ready' }
   }
-  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; exitCode=$exitCode; persisted=$dataKept; download=$download; unreadyChildStopped=$unreadyStopped }
+  $results += @{ path=$work; phase=$result.phase; actualVersion=$actual; exitCode=$exitCode; persisted=$dataKept; download=$download; windowReady=$true; unreadyChildStopped=$unreadyStopped }
 }
 @{ cases=$results; scope='Separate executable helper with QA bundles and synthetic data. No live feed or GUI session upgrade.' } | ConvertTo-Json -Depth 8 | Set-Content $Output

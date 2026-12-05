@@ -2,6 +2,8 @@ namespace Zhijinhua.NativeCompare.App;
 
 internal sealed class LaunchOptions
 {
+    public static LaunchOptions ForUpdateSmoke(string root) => new() { DataRoot = root, Synthetic = true };
+
     public static LaunchOptions Parse(string[] args)
     {
         var o = new LaunchOptions();

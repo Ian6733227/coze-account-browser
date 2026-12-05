@@ -24,7 +24,7 @@ internal sealed class MainForm : Form
     private bool _suppressSidebar;
     private SplitContainer? _split;
     private readonly Panel _webHost = new() { Dock = DockStyle.Fill };
-    private readonly ListView _sidebar = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false };
+    private readonly ListView _sidebar = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, ShowItemToolTips = true };
     private readonly Panel _overlay = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(160, 0, 0, 0) };
     private readonly ComboBox _platformFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
     private readonly ComboBox _themeBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
@@ -36,7 +36,9 @@ internal sealed class MainForm : Form
     private System.Windows.Forms.Timer? _profileTimer;
     private string _shutdownNonce = Guid.NewGuid().ToString();
     private bool _updateCheckInFlight;
-    private const int SidebarCompactWidth = 49;
+    private const int SidebarCompactWidth = 76;
+    private const int SidebarExpandedWidth = 220;
+    private readonly FlowLayoutPanel _sideFooter = new() { Dock = DockStyle.Bottom, Height = 30, WrapContents = false };
 
     public MainForm(DataPaths paths, SharedConfig config, AccountStore store, string token, LaunchOptions launch)
     {
@@ -55,7 +57,7 @@ internal sealed class MainForm : Form
         Width = 1280;
         Height = _launch.BenchMode ? 800 : 840;
         StartPosition = FormStartPosition.CenterScreen;
-        KeyPreview = true;
+        MinimumSize = new Size(960, 650);
         BuildLayout();
         _control = new ControlPipeServer(paths, token, DispatchOnUi);
         _control.Start();
@@ -69,7 +71,6 @@ internal sealed class MainForm : Form
         trayMenu.Items.Add("打开窗口", null, (_, _) => RestoreFromTray());
         trayMenu.Items.Add("退出", null, (_, _) => { _allowClose = true; Application.Exit(); });
         _tray.ContextMenuStrip = trayMenu;
-        KeyDown += MainForm_KeyDown;
     }
 
     private bool _allowClose;
@@ -148,20 +149,21 @@ internal sealed class MainForm : Form
         };
         _showHidden.CheckedChanged += (_, _) => { _store.SetShowArchived(_showHidden.Checked); ReloadSidebar(); };
         _platformFilter.SelectedIndexChanged += (_, _) => { _store.SetPlatformView(CurrentPlatformView()); ReloadSidebar(); };
-        var sideHeader = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34, WrapContents = false };
-        sideHeader.Controls.AddRange(new Control[] { _themeBox, _refreshBox, _showHidden });
-        var refreshBtn = new Button { Text = "↻", AccessibleName = "全部刷新", Width = 24, Height = 24, Margin = Padding.Empty };
+        var refreshBtn = new Button { Text = "↻", AccessibleName = "全部刷新", Width = 32, Height = 26, Margin = Padding.Empty };
         refreshBtn.Click += (_, _) => RefreshAllOpen();
-        var moreBtn = new Button { Text = "⋯", AccessibleName = "更多", Width = 24, Height = 24, Margin = Padding.Empty };
+        var moreBtn = new Button { Text = "⋯", AccessibleName = "更多", Width = 32, Height = 26, Margin = Padding.Empty };
         moreBtn.Click += (_, e) => ShowMoreMenu(moreBtn);
-        var sideFooter = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 30, WrapContents = false };
-        sideFooter.Controls.Add(refreshBtn);
-        sideFooter.Controls.Add(moreBtn);
+        _sideFooter.Controls.Add(refreshBtn);
+        _sideFooter.Controls.Add(moreBtn);
         var sidePanel = new Panel { Dock = DockStyle.Fill };
         sidePanel.Controls.Add(_sidebar);
-        sidePanel.Controls.Add(sideFooter);
+        sidePanel.Controls.Add(_sideFooter);
         // Theme/refresh/show-hidden controls are reachable from More, including compact mode.
-        _split = new SplitContainer { Dock = DockStyle.Fill, Width = ClientSize.Width, Height = ClientSize.Height, SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth + 8 : 220 };
+        _split = new SplitContainer {
+            Dock = DockStyle.Fill, Width = ClientSize.Width, Height = ClientSize.Height,
+            FixedPanel = FixedPanel.Panel1, IsSplitterFixed = true, TabStop = false,
+            SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth : SidebarExpandedWidth
+        };
         _split.Panel1.Controls.Add(sidePanel);
         _split.Panel2.Controls.Add(_webHost);
         _split.Panel2.Controls.Add(_tabs);
@@ -198,7 +200,7 @@ internal sealed class MainForm : Form
         _themeBox.SelectedIndex = UiCatalog.IndexOfTheme(_themesOrdered, _store.Ui.Theme);
         _refreshBox.SelectedIndex = _store.Ui.RefreshMinutes switch { 15 => 1, 30 => 2, 60 => 3, 1440 => 4, _ => 0 };
         _showHidden.Checked = _store.Ui.ShowArchived;
-        if (_split != null) _split.SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth + 8 : 220;
+        ApplySidebarWidth();
         _suppressSidebar = false;
     }
 
@@ -307,16 +309,16 @@ internal sealed class MainForm : Form
             var num = _store.AccountNumber(account.Id);
             var img = ResolveAvatarBitmap(account);
             _avatarImages.Images.Add(img);
-            var label = _store.Ui.SidebarCollapsed ? $"#{num}" : $"#{num} {account.DisplayName}";
-            var item = new ListViewItem("", _avatarImages.Images.Count - 1) { Tag = account.Id };
+            var label = $"#{num} {account.DisplayName}";
+            var item = new ListViewItem("", _avatarImages.Images.Count - 1) { Tag = account.Id, ToolTipText = label };
             item.SubItems.Add(label);
             if (account.Id == _selected) item.Selected = true;
             _sidebar.Items.Add(item);
         }
         if (_split != null)
         {
-            _sidebar.Columns[0].Width = _store.Ui.SidebarCollapsed ? SidebarCompactWidth : 36;
-            _sidebar.Columns[1].Width = _store.Ui.SidebarCollapsed ? 0 : 180;
+            _sidebar.Columns[0].Width = _store.Ui.SidebarCollapsed ? SidebarCompactWidth - SystemInformation.VerticalScrollBarWidth - 4 : 36;
+            _sidebar.Columns[1].Width = _store.Ui.SidebarCollapsed ? 0 : SidebarExpandedWidth - 36 - SystemInformation.VerticalScrollBarWidth - 4;
         }
         _suppressSidebar = false;
     }
@@ -426,10 +428,21 @@ internal sealed class MainForm : Form
     private Dictionary<string, object?> MutateSidebar(Dictionary<string, object?> request)
     {
         var collapsed = bool.Parse(request["collapsed"]?.ToString() ?? "false");
-        _store.SetSidebarCollapsed(collapsed);
-        if (_split != null) _split.SplitterDistance = collapsed ? SidebarCompactWidth + 8 : 220;
-        ReloadSidebar();
+        SetSidebarCollapsed(collapsed);
         return Snapshot();
+    }
+
+    private void SetSidebarCollapsed(bool collapsed)
+    {
+        _store.SetSidebarCollapsed(collapsed);
+        ApplySidebarWidth();
+        ReloadSidebar();
+    }
+
+    private void ApplySidebarWidth()
+    {
+        if (_split != null)
+            _split.SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth : SidebarExpandedWidth;
     }
 
     private Dictionary<string, object?> Snapshot() => new()
@@ -1043,9 +1056,7 @@ internal sealed class MainForm : Form
         if (_busy) return;
         var menu = new ContextMenuStrip();
         menu.Items.Add(_store.Ui.SidebarCollapsed ? "展开账号栏" : "收起账号栏", null, (_, _) => {
-            _store.SetSidebarCollapsed(!_store.Ui.SidebarCollapsed);
-            if (_split != null) _split.SplitterDistance = _store.Ui.SidebarCollapsed ? SidebarCompactWidth + 8 : 220;
-            ReloadSidebar();
+            SetSidebarCollapsed(!_store.Ui.SidebarCollapsed);
         });
         var themes = new ToolStripMenuItem("主题");
         foreach (var theme in _themesOrdered) {
@@ -1060,6 +1071,21 @@ internal sealed class MainForm : Form
         }
         menu.Items.Add(timer);
         menu.Items.Add(_store.Ui.ShowArchived ? "不显示隐藏账号" : "显示隐藏账号", null, (_, _) => { _store.SetShowArchived(!_store.Ui.ShowArchived); ReloadSidebar(); });
+        var page = new ToolStripMenuItem("当前网页");
+        foreach (var (label, action, shortcut) in new[] {
+            ("后退", "back", "Ctrl+["),
+            ("前进", "forward", "Ctrl+]"),
+            ("当前平台首页", "home", "Alt+Home"),
+            ("刷新当前网页", "reload", "Ctrl+R"),
+            ("放大", "zoom-in", "Ctrl+="),
+            ("缩小", "zoom-out", "Ctrl+-"),
+            ("原始大小", "zoom-reset", "Ctrl+0")
+        }) {
+            var choice = new ToolStripMenuItem(label) { ShortcutKeyDisplayString = shortcut };
+            choice.Click += (_, _) => NavigateCurrentPage(action);
+            page.DropDownItems.Add(choice);
+        }
+        menu.Items.Add(page);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("帮助与视频教程", null, (_, _) => { SetBusy(true); try { new HelpForm(_paths.Root).ShowDialog(this); } finally { SetBusy(false); } });
         var tools = new ToolStripMenuItem("其他工具（可选）");
@@ -1072,15 +1098,38 @@ internal sealed class MainForm : Form
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 
-    private bool RecognizesShortcut(Keys keys) {
-        var key = keys & Keys.KeyCode; var modifiers = keys & Keys.Modifiers;
-        if (modifiers == Keys.Control && key >= Keys.D1 && key <= Keys.D9) return true;
-        if (modifiers == Keys.Control && new[] { Keys.R, Keys.W, Keys.Add, Keys.Subtract, Keys.Oemplus, Keys.OemMinus, Keys.D0, Keys.Home }.Contains(key)) return true;
-        return modifiers == Keys.Alt && key is Keys.Left or Keys.Right;
+    private static bool RecognizesShortcut(Keys keys) =>
+        keys == (Keys.Control | Keys.W) || ShortcutNavigation(keys) != null ||
+        ((keys & Keys.Modifiers) == Keys.Control &&
+            (keys & Keys.KeyCode) >= Keys.D1 && (keys & Keys.KeyCode) <= Keys.D9);
+
+    private static string? ShortcutNavigation(Keys keys)
+    {
+        var key = keys & Keys.KeyCode;
+        var modifiers = keys & Keys.Modifiers;
+        if (modifiers == Keys.Alt)
+            return key switch { Keys.Left => "back", Keys.Right => "forward", Keys.Home => "home", _ => null };
+        if (modifiers == (Keys.Control | Keys.Shift) && key == Keys.Oemplus) return "zoom-in";
+        if (modifiers != Keys.Control) return null;
+        return key switch
+        {
+            Keys.OemOpenBrackets => "back",
+            Keys.OemCloseBrackets => "forward",
+            Keys.Add or Keys.Oemplus => "zoom-in",
+            Keys.Subtract or Keys.OemMinus => "zoom-out",
+            Keys.D0 or Keys.NumPad0 => "zoom-reset",
+            Keys.R => "reload",
+            _ => null
+        };
     }
-    private void MainForm_KeyDown(object? sender, KeyEventArgs e) {
-        if (RecognizesShortcut(e.KeyData)) { HandleShortcut(e.KeyData); e.SuppressKeyPress = true; }
+
+    protected override bool ProcessCmdKey(ref Message message, Keys keyData)
+    {
+        if (!RecognizesShortcut(keyData)) return base.ProcessCmdKey(ref message, keyData);
+        HandleShortcut(keyData);
+        return true;
     }
+
     private void HandleShortcut(Keys keys) {
         if (_busy) return;
         var key = keys & Keys.KeyCode; var modifiers = keys & Keys.Modifiers;
@@ -1089,14 +1138,105 @@ internal sealed class MainForm : Form
             if (number < _store.Accounts.Count && !_store.Accounts[number].Archived) _ = SelectAccountAsync(_store.Accounts[number].Id, false);
             return;
         }
-        if (_selected == null || !_sessions.TryGetValue(_selected.Value, out var session) || session.ActiveView?.CoreWebView2 is not { } web) return;
-        if (modifiers == Keys.Alt) { if (key == Keys.Left && web.CanGoBack) web.GoBack(); if (key == Keys.Right && web.CanGoForward) web.GoForward(); return; }
-        if (key == Keys.R) web.Reload();
-        else if (key == Keys.W) { var tab = session.TabSnapshots(_store.Get(_selected.Value).Platform ?? "coze").FirstOrDefault(t => t.GetValueOrDefault("active") is true); if (tab != null) { session.CloseTab(tab["id"]!.ToString()!); LayoutTabs(); } }
-        else if (key is Keys.Add or Keys.Oemplus) session.ActiveView!.ZoomFactor = Math.Min(2, session.ActiveView.ZoomFactor + 0.1);
-        else if (key is Keys.Subtract or Keys.OemMinus) session.ActiveView!.ZoomFactor = Math.Max(0.5, session.ActiveView.ZoomFactor - 0.1);
-        else if (key == Keys.D0) session.ActiveView!.ZoomFactor = 1;
-        else if (key == Keys.Home) web.Navigate(HomeUrl(_store.Get(_selected.Value).Platform ?? "coze", _selected.Value));
+        var action = ShortcutNavigation(keys);
+        if (action != null) NavigateCurrentPage(action);
+        else if (keys == (Keys.Control | Keys.W) && _selected is Guid id && _sessions.TryGetValue(id, out var session))
+        {
+            var tab = session.TabSnapshots(_store.Get(id).Platform ?? "coze").FirstOrDefault(t => t.GetValueOrDefault("active") is true);
+            if (tab != null) { session.CloseTab(tab["id"]!.ToString()!); LayoutTabs(); }
+        }
+    }
+
+    private void NavigateCurrentPage(string action)
+    {
+        if (_busy || _selected is not Guid id || !_sessions.TryGetValue(id, out var session) ||
+            session.ActiveView is not { CoreWebView2: { } web } view) return;
+        switch (action)
+        {
+            case "back" when web.CanGoBack: web.GoBack(); break;
+            case "forward" when web.CanGoForward: web.GoForward(); break;
+            case "home": web.Navigate(HomeUrl(_store.Get(id).Platform ?? "coze", id)); break;
+            case "reload": web.Reload(); break;
+            case "zoom-in": view.ZoomFactor = Math.Min(2, view.ZoomFactor + 0.1); break;
+            case "zoom-out": view.ZoomFactor = Math.Max(0.5, view.ZoomFactor - 0.1); break;
+            case "zoom-reset": view.ZoomFactor = 1; break;
+        }
+    }
+
+    internal bool VerifyCompactWindowLayout()
+    {
+        if (!_launch.Synthetic || _split == null) return false;
+        var originalSize = Size;
+        var originalCollapsed = _store.Ui.SidebarCollapsed;
+        try
+        {
+            foreach (var width in new[] { 960, 1100, 1440 })
+            {
+                Size = new Size(width, MinimumSize.Height);
+                foreach (var collapsed in new[] { true, false })
+                {
+                    SetSidebarCollapsed(collapsed);
+                    _sideFooter.PerformLayout();
+                    if (_split.Panel1.Width != (collapsed ? SidebarCompactWidth : SidebarExpandedWidth) ||
+                        _sideFooter.Controls.Cast<Control>().Any(button => !button.Visible || !_sideFooter.ClientRectangle.Contains(button.Bounds)) ||
+                        _sidebar.Bounds.IntersectsWith(_sideFooter.Bounds) || _webHost.Width < 640)
+                        return false;
+                }
+            }
+            return true;
+        }
+        finally
+        {
+            Size = originalSize;
+            SetSidebarCollapsed(originalCollapsed);
+        }
+    }
+
+    internal async Task<(bool Zoom, bool Navigation, bool Busy)> VerifyWebViewShortcutDispatchAsync()
+    {
+        if (!_launch.Synthetic || _selected is not Guid id || !_sessions.TryGetValue(id, out var session) ||
+            session.ActiveView is not { CoreWebView2: { } web } view) return (false, false, false);
+        var original = view.Source;
+        var home = HomeUrl(_store.Get(id).Platform ?? "coze", id);
+        var fixturePage = home + "&shortcut=1";
+        async Task<bool> WaitForAsync(Func<bool> condition)
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                if (condition()) return true;
+                await Task.Delay(50);
+            }
+            return false;
+        }
+        bool Queue(Keys keys) => session.QueueShortcut(view, keys);
+        try
+        {
+            view.ZoomFactor = 1;
+            var zoom = Queue(Keys.Control | Keys.Shift | Keys.Oemplus) &&
+                await WaitForAsync(() => view.ZoomFactor > 1) &&
+                Queue(Keys.Control | Keys.OemMinus) && await WaitForAsync(() => Math.Abs(view.ZoomFactor - 1) < 0.01) &&
+                Queue(Keys.Control | Keys.Add) && await WaitForAsync(() => view.ZoomFactor > 1) &&
+                Queue(Keys.Control | Keys.NumPad0) && await WaitForAsync(() => view.ZoomFactor == 1);
+            web.Navigate(fixturePage);
+            var navigation = await WaitForAsync(() => view.Source?.AbsoluteUri == fixturePage && session.IsPageReady) &&
+                Queue(Keys.Alt | Keys.Home) && await WaitForAsync(() => view.Source?.AbsoluteUri == home && session.IsPageReady) &&
+                Queue(Keys.Control | Keys.OemOpenBrackets) && await WaitForAsync(() => view.Source?.AbsoluteUri == fixturePage && session.IsPageReady) &&
+                Queue(Keys.Control | Keys.OemCloseBrackets) && await WaitForAsync(() => view.Source?.AbsoluteUri == home && session.IsPageReady);
+            var before = view.ZoomFactor;
+            SetBusy(true);
+            var accepted = Queue(Keys.Control | Keys.Add);
+            var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            view.BeginInvoke(new Action(() => dispatched.SetResult()));
+            await dispatched.Task;
+            var busy = accepted && view.ZoomFactor == before && !Queue(Keys.Control | Keys.Home);
+            return (zoom, navigation, busy);
+        }
+        finally
+        {
+            SetBusy(false);
+            view.ZoomFactor = 1;
+            if (original != null && view.Source != original) web.Navigate(original.AbsoluteUri);
+        }
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)

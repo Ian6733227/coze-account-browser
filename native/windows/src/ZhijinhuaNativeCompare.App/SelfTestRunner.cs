@@ -70,6 +70,12 @@ internal sealed class SelfTestRunner
                 results.Add(new("native_dark_theme", chrome.Theme, "theme applied to the native list and persisted"));
                 results.Add(new("native_window_close_and_restore", chrome.Window, "window moved to the notification area and restored"));
                 results.Add(new("native_offline_help", chrome.Help, "loaded the packaged file and tutorial control"));
+                results.Add(new("native_sidebar_layout_at_three_widths", _form.VerifyCompactWindowLayout(),
+                    "actual WinForms bounds for compact and expanded controls at widths 960, 1100 and 1440"));
+                var shortcuts = await _form.VerifyWebViewShortcutDispatchAsync();
+                results.Add(new("webview_shortcut_zoom_dispatch", shortcuts.Zoom, "programmatic dispatch onto the selected live WebView2"));
+                results.Add(new("webview_shortcut_navigation_dispatch", shortcuts.Navigation, "selected WebView2 fixture home and history round-trip"));
+                results.Add(new("webview_shortcut_busy_and_text_keys", shortcuts.Busy, "zoom ignored while busy; Ctrl+Home reserved for page input"));
                 results.Add(new("popup_preserves_opener_and_container", ready && await _form.VerifyPopupPreservesOpenerAsync(), "same-origin auth-style popup"));
                 var lifecycle = await _form.VerifyPauseAndClearAsync();
                 results.Add(new("pause_releases_view_and_reopens_saved_data", lifecycle.Pause, "temporary WebView2 profile"));

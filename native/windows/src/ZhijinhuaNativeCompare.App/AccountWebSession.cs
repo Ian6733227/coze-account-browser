@@ -81,6 +81,16 @@ internal sealed class AccountWebSession
 
     public void AttachHost(Control host) => _host = host;
 
+    internal bool QueueShortcut(WebView2 view, Keys keys, bool repeated = false)
+    {
+        if (!_isSelectedAccount || view != ActiveView || RecognizesShortcut?.Invoke(keys) != true) return false;
+        if (!repeated)
+            view.BeginInvoke(new Action(() => {
+                if (_isSelectedAccount && view == ActiveView && !view.IsDisposed) OnShortcut?.Invoke(keys);
+            }));
+        return true;
+    }
+
     public async Task EnsurePrimaryAsync(string url)
     {
         IsPaused = false;
@@ -146,7 +156,7 @@ internal sealed class AccountWebSession
 
     private async Task<TabEntry> CreateTabAsync(bool primary, string? tabId) {
         if (_tabs.Count >= 32) throw new InvalidOperationException("该账号页面过多，请先关闭不用的页面。");
-        var view = new ShortcutWebView2 { Dock = DockStyle.Fill, Visible = false };
+        var view = new WebView2 { Dock = DockStyle.Fill, Visible = false };
         if (_host == null) throw new InvalidOperationException("网页容器未连接");
         _host.Controls.Add(view);
         view.CreateControl();
@@ -164,13 +174,10 @@ internal sealed class AccountWebSession
 
     private void Wire(WebView2 view, TabEntry entry)
     {
-        if (view is ShortcutWebView2 shortcuts) {
-            shortcuts.DispatchShortcut = keys => {
-                if (RecognizesShortcut?.Invoke(keys) != true) return false;
-                view.BeginInvoke(new Action(() => OnShortcut?.Invoke(keys)));
-                return true;
-            };
-        }
+        view.AcceleratorKeyPressed += (_, e) => {
+            if (e.KeyEventKind is CoreWebView2KeyEventKind.KeyDown or CoreWebView2KeyEventKind.SystemKeyDown)
+                e.Handled = QueueShortcut(view, (Keys)e.VirtualKey | Control.ModifierKeys, e.PhysicalKeyStatus.WasKeyDown);
+        };
         if (_synthetic) {
             view.CoreWebView2!.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             view.CoreWebView2.WebResourceRequested += (_, e) => {
@@ -424,13 +431,4 @@ internal sealed class AccountQaMetrics
     public int TimerTicks { get; set; }
     public int BackgroundEvents { get; set; }
     public long LastNavigationAt { get; set; }
-}
-
-internal sealed class ShortcutWebView2 : WebView2
-{
-    [System.ComponentModel.Browsable(false)]
-    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-    public Func<Keys, bool>? DispatchShortcut { get; set; }
-    protected override bool ProcessCmdKey(ref Message message, Keys keyData) =>
-        DispatchShortcut?.Invoke(keyData) == true || base.ProcessCmdKey(ref message, keyData);
 }

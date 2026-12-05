@@ -4,12 +4,15 @@ import UniformTypeIdentifiers
 import NativeCompareCore
 
 final class MainWindowController: NSWindowController, NSWindowDelegate {
+    private static let sidebarCompactWidth: CGFloat = 76
+    private static let sidebarExpandedWidth: CGFloat = 260
     private let runtime: AppRuntime
     private let sidebar = AccountTableView(frame: .zero)
     private let scroll = NSScrollView()
     private let webHost = NSView()
     private let tabStrip = NSSegmentedControl()
     private let footer = NSStackView()
+    private let sidebarToolbar = NSStackView()
     private var shield: ModalShieldView?
     private var sidebarWidthConstraint: NSLayoutConstraint!
     private var helpController: HelpWindowController?
@@ -77,7 +80,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return nil }
             return self.tableView(self.sidebar, menuFor: event)
         }
-        sidebarWidthConstraint = left.widthAnchor.constraint(equalToConstant: runtime.sidebarCollapsed ? 76 : 260)
+        sidebarWidthConstraint = left.widthAnchor.constraint(equalToConstant: sidebarWidth)
         let right = NSStackView()
         right.orientation = .vertical
         right.spacing = 0
@@ -95,7 +98,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let more = NSButton(image: NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "更多")!, target: self, action: #selector(moreMenu(_:)))
         footer.addArrangedSubview(refresh)
         footer.addArrangedSubview(more)
-        left.addArrangedSubview(makeToolbar())
+        buildSidebarToolbar()
+        left.addArrangedSubview(sidebarToolbar)
         left.addArrangedSubview(scroll)
         left.addArrangedSubview(footer)
         body.addArrangedSubview(left)
@@ -108,14 +112,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             left.heightAnchor.constraint(equalTo: body.heightAnchor),
             right.heightAnchor.constraint(equalTo: body.heightAnchor),
             scroll.widthAnchor.constraint(equalTo: left.widthAnchor),
+            sidebarToolbar.widthAnchor.constraint(lessThanOrEqualTo: left.widthAnchor),
+            footer.widthAnchor.constraint(lessThanOrEqualTo: left.widthAnchor),
             webHost.widthAnchor.constraint(equalTo: right.widthAnchor),
             webHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 400)
         ])
         runtime.attachAllWebViews(to: webHost)
     }
 
-    private func makeToolbar() -> NSView {
-        let bar = NSStackView()
+    private func buildSidebarToolbar() {
+        let bar = sidebarToolbar
         bar.orientation = .vertical
         bar.alignment = .leading
         bar.spacing = 4
@@ -130,12 +136,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             platform.select(selected)
         }
         platform.target = self; platform.action = #selector(platformChanged(_:))
+        platform.toolTip = "切换平台"
+        platform.cell?.lineBreakMode = .byTruncatingTail
+        platform.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "添加账号")!, target: self, action: #selector(addAccount))
         let collapse = NSButton(image: NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "收起或展开账号栏")!, target: self, action: #selector(toggleSidebar))
         bar.addArrangedSubview(platform)
         let buttons = NSStackView(views: [add, collapse]); buttons.spacing = 4
         bar.addArrangedSubview(buttons)
-        return bar
     }
     @objc private func toggleSidebar() { runtime.setSidebarCollapsed(!runtime.sidebarCollapsed) }
 
@@ -157,8 +165,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func applySidebarLayout() {
-        sidebarWidthConstraint.constant = runtime.sidebarCollapsed ? 72 : 260
+        sidebarWidthConstraint.constant = sidebarWidth
         reloadChrome()
+    }
+
+    private var sidebarWidth: CGFloat {
+        runtime.sidebarCollapsed ? Self.sidebarCompactWidth : Self.sidebarExpandedWidth
+    }
+
+    func verifySidebarWindowWidths() -> Bool {
+        guard runtime.synthetic, let window, let content = window.contentView,
+              let left = sidebarToolbar.superview else { return false }
+        let savedFrame = window.frame
+        let savedMode = runtime.sidebarCollapsed
+        defer {
+            window.setFrame(savedFrame, display: true)
+            runtime.setSidebarCollapsed(savedMode)
+        }
+        for width: CGFloat in [960, 1100, 1440] {
+            var frame = savedFrame
+            frame.size.width = width
+            window.setFrame(frame, display: true)
+            for collapsed in [true, false] {
+                runtime.setSidebarCollapsed(collapsed)
+                content.layoutSubtreeIfNeeded()
+                let controls = sidebarToolbar.arrangedSubviews + footer.arrangedSubviews
+                guard abs(left.bounds.width - sidebarWidth) < 1,
+                      webHost.bounds.width >= 640,
+                      controls.allSatisfy({ left.bounds.insetBy(dx: -1, dy: -1).contains($0.convert($0.bounds, to: left)) }) else {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     func applyTheme() {

@@ -81,13 +81,12 @@ internal sealed class AccountWebSession
 
     public void AttachHost(Control host) => _host = host;
 
-    internal bool QueueShortcut(WebView2 view, Keys keys, bool repeated = false)
+    internal bool QueueShortcut(WebView2 view, Keys keys)
     {
         if (!_isSelectedAccount || view != ActiveView || RecognizesShortcut?.Invoke(keys) != true) return false;
-        if (!repeated)
-            view.BeginInvoke(new Action(() => {
-                if (_isSelectedAccount && view == ActiveView && !view.IsDisposed) OnShortcut?.Invoke(keys);
-            }));
+        view.BeginInvoke(new Action(() => {
+            if (_isSelectedAccount && view == ActiveView && !view.IsDisposed) OnShortcut?.Invoke(keys);
+        }));
         return true;
     }
 
@@ -174,10 +173,7 @@ internal sealed class AccountWebSession
 
     private void Wire(WebView2 view, TabEntry entry)
     {
-        view.AcceleratorKeyPressed += (_, e) => {
-            if (e.KeyEventKind is CoreWebView2KeyEventKind.KeyDown or CoreWebView2KeyEventKind.SystemKeyDown)
-                e.Handled = QueueShortcut(view, (Keys)e.VirtualKey | Control.ModifierKeys, e.PhysicalKeyStatus.WasKeyDown);
-        };
+        view.KeyDown += (_, e) => { if (QueueShortcut(view, e.KeyData)) e.Handled = true; };
         if (_synthetic) {
             view.CoreWebView2!.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             view.CoreWebView2.WebResourceRequested += (_, e) => {

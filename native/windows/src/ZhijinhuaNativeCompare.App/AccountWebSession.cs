@@ -142,7 +142,7 @@ internal sealed class AccountWebSession
     {
         if (!FixtureNetworkGate.IsAllowedNavigation(Uri.TryCreate(url, UriKind.Absolute, out var u) ? u : null, _synthetic, _fixtureOrigin))
             throw new InvalidOperationException("不允许的导航地址。");
-        if (_tabs.Any(t => t.View.Source?.ToString() == url))
+        if (tabId == null && _tabs.Any(t => t.View.Source?.ToString() == url))
         {
             _activeTabId = _tabs.First(t => t.View.Source?.ToString() == url).Id;
             Layout();

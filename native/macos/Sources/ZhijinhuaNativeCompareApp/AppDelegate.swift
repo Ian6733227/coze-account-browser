@@ -115,6 +115,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard accounts.count > 1 else { throw UpdateError.manifestRejected("合成更新测试账号不足") }
                 let selected = accounts[1].id
                 runtime.select(accountId: selected)
+                let home = runtime.navigationHome(platform: accounts[1].platform ?? "coze", accountId: selected)
+                guard let session = runtime.sessionById(selected),
+                      session.openTab(url: home.absoluteString + "&update-tab=1"),
+                      let extraTabId = session.activeTabId else { throw UpdateError.manifestRejected("旧窗口未创建测试副页") }
                 let limit = ProcessInfo.processInfo.systemUptime + 20
                 while ProcessInfo.processInfo.systemUptime < limit {
                     if let web = runtime.sessionById(selected)?.currentWebView(), !web.isLoading,
@@ -128,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     throw UpdateError.manifestRejected("取消后不应提交更新计划")
                 }
                 try AtomicFileWriter.write(Data(selected.uuidString.utf8), to: fixture.root.appendingPathComponent("menu-selection.txt"))
+                try AtomicFileWriter.write(Data(extraTabId.utf8), to: fixture.root.appendingPathComponent("menu-tab.txt"))
                 guard await controller.exerciseUpdateRestart(approve: true), approvedRestart != nil else {
                     throw UpdateError.manifestRejected("合成更新确认按钮没有触发安装")
                 }
@@ -154,8 +159,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 guard ready else { throw UpdateError.manifestRejected("合成更新后窗口未就绪") }
                 let oldSelection = try String(contentsOf: update.root.appendingPathComponent("menu-selection.txt"), encoding: .utf8)
-                guard runtime.selectedAccountId?.uuidString == oldSelection,
-                      runtime.store.ui.webResume.contains(where: { $0.accountId == runtime.selectedAccountId && !$0.tabs.isEmpty }) else {
+                let oldTab = try String(contentsOf: update.root.appendingPathComponent("menu-tab.txt"), encoding: .utf8)
+                guard let selected = runtime.selectedAccountId, selected.uuidString == oldSelection,
+                      let session = runtime.sessionById(selected), session.activeTabId == oldTab,
+                      session.exportResume(accountId: selected).tabs.count == 2 else {
                     throw UpdateError.manifestRejected("更新后未恢复旧窗口选中的账号与网页状态")
                 }
                 try update.record()

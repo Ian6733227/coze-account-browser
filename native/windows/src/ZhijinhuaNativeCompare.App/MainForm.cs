@@ -147,7 +147,9 @@ internal sealed class MainForm : Form
         if (!session.IsPageReady || !Equals(reply.GetValueOrDefault("ok"), true))
             throw new InvalidOperationException("合成更新后网页或控制服务未就绪");
         var expected = Guid.Parse(File.ReadAllText(Path.Combine(update.Root, "menu-selection.txt")));
-        if (id != expected || !_store.Ui.WebResume.Any(saved => saved.AccountId == id && saved.Tabs.Count > 0))
+        var expectedTab = File.ReadAllText(Path.Combine(update.Root, "menu-tab.txt"));
+        var resumed = session.ExportResume();
+        if (id != expected || resumed.Tabs.Count != 2 || resumed.ActiveTabId != expectedTab)
             throw new InvalidOperationException("更新后未恢复旧窗口选中的账号与网页状态");
         update.Record();
         var deadline = DateTime.UtcNow.AddSeconds(20);
@@ -163,16 +165,19 @@ internal sealed class MainForm : Form
         var account = _store.OrderedAccounts().Skip(1).First();
         await SelectAccountAsync(account.Id, fromSidebar: false);
         var session = _sessions[account.Id];
+        await session.OpenTabAsyncDefer(HomeUrl(account.Platform ?? "coze", account.Id) + "&update-tab=1");
         await session.WaitForPageReadyAsync(TimeSpan.FromSeconds(20));
-        if (!session.IsPageReady) throw new InvalidOperationException("旧窗口测试网页未就绪");
+        var activeTab = session.ExportResume().ActiveTabId;
+        if (!session.IsPageReady || activeTab == null) throw new InvalidOperationException("旧窗口测试网页未就绪");
         using var menu = BuildUpdateMenu();
         var restart = menu.DropDownItems["install-and-restart"] as ToolStripMenuItem
             ?? throw new InvalidOperationException("更新菜单没有安装重启选项");
         _restartProbeApproval = false;
         restart.PerformClick();
-        if (_approvedRestart != null || File.Exists(fixture.Plan.Shutdown))
+        if (_restartProbeApproval != null || _approvedRestart != null || File.Exists(fixture.Plan.Shutdown))
             throw new InvalidOperationException("取消后不应提交更新计划");
         AtomicWrite.WriteText(Path.Combine(fixture.Root, "menu-selection.txt"), account.Id.ToString());
+        AtomicWrite.WriteText(Path.Combine(fixture.Root, "menu-tab.txt"), activeTab);
         _restartProbeApproval = true;
         restart.PerformClick();
         if (_approvedRestart == null) throw new InvalidOperationException("合成更新确认按钮没有触发安装");

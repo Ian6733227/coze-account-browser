@@ -39,6 +39,7 @@ foreach ($rollback in @($false,$true)) {
   $nonce = [guid]::NewGuid().ToString('N')
   $meta = Get-Content $identityPath -Raw | ConvertFrom-Json
   Write-Owned (Join-Path $work 'OWNED.marker') $nonce
+  Write-Owned (Join-Path $work 'self-test.marker') 'isolated-native-update'
   Write-Owned (Join-Path $work $meta.candidateRootMarker) (@{ appId=$meta.appId; owner=[Environment]::UserName } | ConvertTo-Json -Compress)
   Write-Owned (Join-Path $work 'ownership-manifest.json') (@{ root=$work; synthetic=$true; purpose='detached-update' } | ConvertTo-Json -Compress)
   Write-Owned (Join-Path $work 'persistence.txt') $nonce
@@ -79,7 +80,10 @@ foreach ($rollback in @($false,$true)) {
     $until = [DateTime]::UtcNow.AddSeconds(15)
     $origin = Join-Path $work 'fixture-base-url.marker'
     while (!(Test-Path $origin) -and !$fixture.HasExited -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100 }
-    if (!(Test-Path $origin)) { throw 'No isolated update fixture origin' }
+    if (!(Test-Path $origin)) {
+      $state = if ($fixture.HasExited) { "exit $($fixture.ExitCode)" } else { 'startup timeout' }
+      throw "No isolated update fixture origin ($state)"
+    }
     $old = Run (Join-Path $target $binary) @('--qa-old-app-shutdown', $planPath)
     if ($old -ne 0) { throw "Old QA executable failed $old" }
     $until = [DateTime]::UtcNow.AddSeconds(45)
